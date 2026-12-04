@@ -4,6 +4,6 @@ import { makeDetector } from '../detect-foreground.ts';
 export const detectAgy = makeDetector({
   providerId: 'agy',
   label: 'agy',
-  comm: /^agy$/i,
-  args: /(?:^|[/\s])agy(?:\s|$)|antigravity-cli/i,
+  comm: /^(?:agy|antigravity)$/i,
+  args: /(?:^|[/\s])(?:agy|antigravity)(?:\s|$)|antigravity-cli/i,
 });

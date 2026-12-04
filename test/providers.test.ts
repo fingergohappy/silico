@@ -51,6 +51,54 @@ describe('Claude Provider', () => {
     assert.equal(stopped, null);
   });
 
+  it('recognizes macOS native version-named claude binary and Homebrew antigravity binary', () => {
+    const macClaude = claudeProvider.detect({
+      paneId: '%5',
+      panePid: 2176,
+      paneTty: '/dev/ttys005',
+      fgCommand: '2.1.326',
+      cwd: '/tmp',
+      processTree: [
+        { pid: 2176, ppid: 2173, stat: 'Ss', tty: 'ttys005', comm: '-zsh', args: '-zsh' },
+        { pid: 2247, ppid: 2176, stat: 'S+', tty: 'ttys005', comm: '2.1.326', args: 'claude --resume abc' },
+      ],
+    });
+    assert.equal(macClaude?.providerId, 'claude');
+
+    const unrelatedVersionBin = claudeProvider.detect({
+      paneId: '%6',
+      panePid: 3000,
+      paneTty: '/dev/ttys006',
+      fgCommand: '2.1.326',
+      cwd: '/tmp',
+      processTree: [
+        { pid: 3000, ppid: 1, stat: 'Ss', tty: 'ttys006', comm: '-zsh', args: '-zsh' },
+        { pid: 3001, ppid: 3000, stat: 'S+', tty: 'ttys006', comm: '2.1.326', args: 'some-other-tool' },
+      ],
+    });
+    assert.equal(unrelatedVersionBin, null);
+
+    const macAgy = agyProvider.detect({
+      paneId: '%9',
+      panePid: 61264,
+      paneTty: '/dev/ttys017',
+      fgCommand: 'antigravity',
+      cwd: '/tmp',
+      processTree: [
+        { pid: 61264, ppid: 2173, stat: 'Ss', tty: 'ttys017', comm: '-zsh', args: '-zsh' },
+        {
+          pid: 74152,
+          ppid: 61264,
+          stat: 'S+',
+          tty: 'ttys017',
+          comm: 'antigravity',
+          args: '/opt/homebrew/Caskroom/antigravity-cli/1.5.20,6722198040346624/antigravity --resume xyz',
+        },
+      ],
+    });
+    assert.equal(macAgy?.providerId, 'agy');
+  });
+
   it('normalizes Claude hooks and parses final vs tool_use assistant entries', () => {
     const ev = claudeProvider.normalizeHook({
       hook_event_name: 'Stop',

@@ -15,7 +15,7 @@ export type AgentSignature = {
   args: RegExp;
 };
 
-const WRAPPER_COMM = /^(node|nodejs|bun|deno|python3?|bash|sh)$/;
+const WRAPPER_COMM = /^(node|nodejs|bun|deno|python3?|bash|sh|\d+\.\d+\.\d+(?:[-+.\w]*)?)$/;
 const BARE_SHELL_COMM = /^-?(bash|zsh|fish|sh|dash|ksh|tcsh|csh|nu|pwsh)$/;
 
 const COMM_BASE = 0.95;
