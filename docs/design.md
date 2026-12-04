@@ -1,12 +1,12 @@
 ---
-Last-Updated: 2026-12-01
-Status: Finalized v2
+Last-Updated: 2026-12-04
+Status: Updated (renamed from carbon-don → silico)
 ---
 
-# 设计文档：carbon-don
+# 设计文档：SiliCo · 硅基事务所 (`silico`)
 
 > **One carbon boss, a crew of silicon agents.**
-> 一个碳基老大坐镇私人 Discord 作战室，用 **Hook + 原生会话** 驱动消息自动同步，用 **Skill + Discord 斜杠指令** 双向管理进退场，并同时支持 **同群多马甲（不切框）** 与 **专属子区单聊（免 `@`）** 两种模式。
+> 一个碳基老大坐镇私人 Discord 作战室（**硅基事务所**），用 **Hook + 原生会话** 驱动消息自动同步，用 **Skill + Discord 斜杠指令** 双向管理进退场，并同时支持 **同群多马甲（不切框）**、**专属子区单聊（免 `@`）** 与 **跨机集群** 三种模式。
 
 ---
 
@@ -21,17 +21,17 @@ Status: Finalized v2
    - 小弟说完回复自动推到 Discord，**不靠 Agent 记着调 `say`**，不怕 compact 失忆。
    - 仅已 `join` 进花名册的 `pane_id` 才会推送，其它日常终端静默不受打扰。
 3. **双向进退群 + 自动兜底回收**：
-   - **进群**：终端里对 Agent 说「加入 discord」（触发 Skill 调 `carbon-don join`），或在 Discord 里直接敲 `/join` 挑选本机活着的 tmux pane。
-   - **退群**：终端对 Agent 说「退出 discord」（调 `carbon-don leave`），或在 Discord 里敲 `/leave`（自动补全）、Reply `退下`、点「🚪 退下」按钮；终端关闭或退回裸 shell 时 30s 巡检自动回收。
+   - **进群**：终端里对 Agent 说「加入 discord」（触发 Skill 调 `silico join`），或在 Discord 里直接敲 `/join` 挑选本机活着的 tmux pane。
+   - **退群**：终端对 Agent 说「退出 discord」（调 `silico leave`），或在 Discord 里敲 `/leave`（自动补全）、Reply `退下`、点「🚪 退下」按钮；终端关闭或退回裸 shell 时 30s 巡检自动回收。
 4. **双适配器解耦**：左侧 `providers/` 屏蔽 Agent 差异，右侧 `transports/` 屏蔽聊天平台差异，中间 `core/` 零外部 SDK 依赖。
 
 ### 1.2 与 `agent-remote` 的定位区别
 
-| 维度 | `agent-remote` | `carbon-don` |
+| 维度 | `agent-remote` | `silico` |
 |------|---------------|--------------|
-| 平台与形态 | Telegram 单 Bot + 一 pane 一 Topic | Discord 作战群（同群多马甲 + 可选专属 Thread 单聊） |
+| 平台与形态 | Telegram 单 Bot + 一 pane 一 Topic | Discord 硅基事务所（同群多马甲 + 可选专属 Thread 单聊 + 多机集群） |
 | 首批支持 | Claude Code / Codex / Pi | **Claude Code + `agy`**（架构可插拔扩展 Codex / Pi） |
-| 进退入口 | 仅 TG `/agents` 与 `/unbind` | **终端 Skill 口头进退 + Discord `/join` `/leave` 按钮双向** |
+| 进退入口 | 仅 TG `/agents` 与 `/unbind` | **终端 Skill 口头进退 + Discord `/agents` `/leave` 按钮双向** |
 | 默认粒度 | 全量镜像含工具行 | **群聊默认只推最终答复**（防刷屏）；单聊可展开或 `/mode` 切换 |
 
 ### 1.3 非目标（MVP 阶段不做）
@@ -44,13 +44,14 @@ Status: Finalized v2
 
 ## 2. 技术栈（纯 TypeScript 单仓）
 
-- **运行时**：Node ≥ 22.18（本机 Node 26，开发期原生运行 `.ts`，发版 `tsc` 编到 `dist/`）。
-- **单仓三入口**：
+- **运行时**：Node ≥ 20.12.0（安装预构建 Release）；若从源码运行/测试，建议 Node ≥ 22.18.0（开发期原生运行 `.ts`，发版 `tsc` 编到 `dist/`）。
+- **单仓四入口**：
   - `src/main.ts`：常驻 daemon（Discord Gateway + 本地 HTTP 控制面 + Hook Ingress + TranscriptWatcher + Reaper）。
-  - `src/cli.ts`：轻量 CLI（`carbon-don join / leave / crew / setup / doctor`，可选 `say`），不引入 `discord.js`，毫秒级启动。
-  - `hooks/carbon-don-hook.sh`：极薄 Hook 转发脚本（补 `TMUX_PANE` → HMAC 签名 → POST 本机 ingress，失败静默退出 0，绝不拖垮 Agent）。
-- **主依赖**：`discord.js` v14（Gateway / REST / Application Webhook / Threads / Slash Commands + Autocomplete / Components）。
-- **状态落盘**：`~/.config/carbon-don/state.json` + `cursors.json`（`0600` 权限、原子写）。
+  - `src/cli.ts`：轻量 CLI（`silico join / leave / crew / setup / doctor / say / send` 等），不引入 `discord.js`，毫秒级启动。
+  - `src/cluster/node-runner.ts`：远端轻量节点入口（`silico node`），**无需 Discord Token**，通过 WebSocket 接入主 Hub。
+  - `hooks/silico-hook.sh`：极薄 Hook 转发脚本（补 `TMUX_PANE` → HMAC 签名 → POST 本机 ingress，失败静默退出 0，绝不拖垮 Agent）。
+- **主依赖**：`discord.js` v14（Gateway / REST / Application Webhook / Threads / Slash Commands + Autocomplete / Components）、`ws`（集群 WebSocket）、`undici`（HTTP 客户端）。
+- **状态落盘**：`~/.config/silico/state.json` + `cursors.json` + `collab-trust.json` + `dm-reception.json`（`0600` 权限、原子写）。
 
 ---
 
@@ -72,6 +73,8 @@ Status: Finalized v2
                                          底层设施 (src/infra/)
                                          tmux · process-tree · state-fs · logger
 ```
+
+> **多机集群扩展**：`src/cluster/` 在核心两侧之外新增一条 WebSocket 通道。主 Hub（`silico daemon`）运行 `ClusterHubServer`，远端工作节点（`silico node`）运行 `CarbonDonNode`，通过 HMAC-SHA256 鉴权的 WebSocket 把多台机器的 `tmux` pane 汇聚到同一个 Discord 事务所。
 
 ### 3.1 左侧接口：`AgentProvider`（`src/providers/types.ts`）
 `core/` 不得认识任何某家私有字段（如 `PLANNER_RESPONSE`、`USER_REQUEST`、`transcript_path`）：
@@ -139,19 +142,19 @@ export interface AgentProvider {
 ## 4. 核心流程设计
 
 ### 4.1 全局会话索引（`SessionIndex`）与隔离
-- `carbon-don setup` 幂等安装 Claude Code 和 `agy` 的 hooks（不破坏现有配置，含 `agent-remote` 等其他 hook）。
+- `silico setup` 幂等安装 Claude Code 和 `agy` 的 hooks（不破坏现有配置，含 `agent-remote` 等其他 hook）。
 - 任意 pane 触发 hook 时，daemon 都会悄悄记录 `paneId → { providerId, sessionId, transcriptPath, cwd, updatedAt }` 到内存 `SessionIndex`。
 - **强隔离**：只有出现在 `MemberRegistry`（即已 `join`）的 `paneId` 才会触发推送与镜像；未入群的终端完全不向 Discord 发任何消息。
-- **精准绑定**：当你已经和 Claude / `agy` 聊了 10 轮后才说「加入 discord」，因为 `carbon-don join` 本身由工具调用触发（或之前已有 hook），`SessionIndex` 里已经钉死了该 `paneId` 的精确 `transcriptPath`，哪怕同目录开 3 个窗口也绝不串线。
+- **精准绑定**：当你已经和 Claude / `agy` 聊了 10 轮后才说「加入 discord」，因为 `silico join` 本身由工具调用触发（或之前已有 hook），`SessionIndex` 里已经钉死了该 `paneId` 的精确 `transcriptPath`，哪怕同目录开 3 个窗口也绝不串线。
 
 ### 4.2 入群（双向）
 - **终端侧（Skill 触发）**：
-  - 「加入 discord」/「叫 auth 加入 discord」→ `carbon-don join [--name auth] [--solo] [--task "..."]`
+  - 「加入 discord」/「叫 auth 加入 discord」→ `silico join [--name auth] [--solo] [--task "..."]`
   - CLI 读 `$TMUX_PANE`（未透传时沿父进程树反查 `tmux list-panes`），采集 `panePid`、`paneTty`、`cwd`、前台 Agent 类型，调 `POST http://127.0.0.1:7390/v1/members/join`。
   - 同一 `paneId` 重复 `join` 幂等更新。
   - **游标起点**：首次入群从 `transcriptPath` **当前文件末尾**起跟，不把入群前的旧历史灌爆群；想补看之前对话可用 `/history`。
-- **Discord 侧（`/join` 指令）**：
-  - 在群里敲 `/join`，daemon 实时扫描本机 tmux 中活着的 Claude / `agy` pane，以动态补全或按钮列表展示，可选 `mode: group | solo` 和 `alias`，点选即拉入群。
+- **Discord 侧（`/agents` 指令）**：
+  - 在群里敲 `/agents`，daemon 实时扫描本机及集群节点 tmux 中活着的 Claude / `agy` pane，以可视化面板展示，可选 `group | solo | collab` 和 `alias`，点选即拉入群。
 
 ### 4.3 自动推送（`TranscriptWatcher`）与防刷屏策略
 沿用 `agent-remote` 经验证的三层触发：**Hook 到达 `kick()`（防抖 250ms） + `fs.watch(transcriptPath)` + 低频 20s 兜底轮询**，游标持久化在 `cursors.json`。
@@ -183,7 +186,7 @@ export interface AgentProvider {
   - 注入成功给老大消息贴 `📨` reaction（安静不刷屏）；失败则直接回复报错并视情况自动回收。
 
 ### 4.5 退群与自动回收（三路汇聚同一幂等逻辑）
-1. **Agent 自主退群**：终端说「退出 discord」→ Skill 调 `carbon-don leave [--note "临别摘要"]`。
+1. **Agent 自主退群**：终端说「退出 discord」→ Skill 调 `silico leave [--note "临别摘要"]`。
 2. **Discord 主动请出**：
    - `/leave`（动态补全下拉选小弟或 `all`）
    - Reply 它某条消息发 `退下` 或 `/leave`
@@ -199,21 +202,30 @@ export interface AgentProvider {
 | **专属子区直接打字** | 单聊模式直接注入对应小弟 |
 | **主群 Reply / `@小弟` + 打字** | 精准注入给对应小弟（支持多 `@`） |
 | **主群 Reply + `退下` / `/leave`** | 让该小弟立刻退出群聊 |
-| `/join [pane] [mode] [name]` | 从本机活着的 Claude/`agy` pane 拉人入群或开单聊 |
+| `/agents` | 浏览集群所有运行中的 Agent，按机器 + session 筛选、预览上下文、一键拉入大厅/单聊/协作群或退场 |
 | `/leave [target] [all]` | 让指定小弟或全员退下（动态补全） |
+| `/end` | 在单聊频道/子区一键结束当前单聊并清理房间 |
+| `/rename <target> <name>` | 给指定小弟改名 |
 | `/crew` | 查看在场花名册（含群聊/单聊状态、pane、cwd、快捷退下按钮） |
 | `/mode <target> <reply\|verbose\|quiet>` | 切换指定小弟的推送粒度 |
+| `/keys [target] [key]` | 打开遥控面板：热切模型、切换 effort、发送 Esc / Alt+M 等快捷键 |
+| `/tmux <list\|new-session\|new-window\|run\|kill>` | 跨机远程操控任意节点的 tmux 会话、窗口、执行命令与实时看屏 |
 | `/history <target> [n]` | 按需拉取某小弟最近 N 条原生对话历史 |
 | `/all <text>` | 显式广播给主群所有在场小弟 |
-| `/ping` | 检查 daemon、Discord 与 tmux 状态 |
+| `/clear [count]` | 一键清空当前频道/子区消息（可选最近 N 条） |
+| `/collab <bind\|unbind\|join\|back\|trust\|status>` | 热绑定/解绑共享协作频道、派驻/撤回成员、管理信任白名单与熔断轮数 |
+| `/dm <bind\|off\|status>` | 配置 Bot 私信接待员与个人代理模式 |
+| `/ping` | 检查 daemon、Discord、tmux 与集群节点状态 |
 
 ---
 
-## 6. Skill 设计（`skills/carbon-don/SKILL.md`）
+## 6. Skill 设计（`skills/silico/SKILL.md`）
 
-极简通用 Skill，软链至 `~/.claude/skills/carbon-don` 与 `~/.gemini/config/skills/carbon-don`：
-- **入群**：用户说「加入 warroom」「加入作战室」「单聊加入 warroom」等 → 调 `carbon-don join [--name ...] [--solo]`。
-- **退群**：用户说「退出 discord」「做完就退出 discord」等 → 调 `carbon-don leave [--note "..."]`。
+极简通用 Skill，软链至 `~/.claude/skills/silico` 与 `~/.gemini/config/skills/silico`：
+- **入群/切换**：用户说「加入事务所」「加入 silico」「单聊加入 silico」「转单聊」「派去协作群」等 → 调 `silico join [--name ...] [--solo|--group|--collab]`。
+- **发图/文件**：用户说「把这张图发到事务所」→ 调 `silico send /path/to/image.png [--text "说明"]`。
+- **改名**：用户说「事务所改名叫基米」→ 调 `silico rename 基米`。
+- **退群**：用户说「退出 discord」「退出 silico」「做完就退出事务所」等 → 调 `silico leave [--note "..."]`。
 - **无需操心汇报**：常规对话与最终回复由 Hook + 原生会话自动同步进 Discord，Agent 像平时一样正常回答即可。
 
 ---
@@ -221,19 +233,22 @@ export interface AgentProvider {
 ## 7. 目录结构
 
 ```text
-carbon-don/
+silico/
 ├── docs/
 │   └── design.md                  # 本文档
 ├── hooks/
-│   └── carbon-don-hook.sh         # Claude / agy 统一薄 hook 转发脚本
+│   └── silico-hook.sh             # Claude / agy 统一薄 hook 转发脚本
 ├── skills/
-│   └── carbon-don/
-│       └── SKILL.md               # Claude / agy 共用 Skill（仅管 join/leave）
+│   └── silico/
+│       └── SKILL.md               # Claude / agy 共用 Skill（join / leave / send / rename / switch）
 ├── src/
 │   ├── main.ts                    # daemon 入口
-│   ├── cli.ts                     # CLI 入口（join / leave / crew / setup / doctor）
-│   ├── config.ts                  # ~/.config/carbon-don/.env 解析
+│   ├── cli.ts                     # CLI 入口（join / leave / crew / setup / doctor / send / say / dm ...）
+│   ├── setup.ts                   # 幂等安装 hooks、skills、CLI 与开机自启
+│   ├── service.ts                 # 跨平台开机自启服务（Linux systemd / macOS launchd）
+│   ├── config.ts                  # ~/.config/silico/.env 解析
 │   ├── core/
+│   │   ├── hub.ts                 # CarbonDonHub 核心业务编排层
 │   │   ├── session-index.ts       # 全局 paneId ↔ transcriptPath 轻量索引
 │   │   ├── registry.ts            # MemberRegistry（花名册、消息索引、持久化）
 │   │   ├── transcript-watcher.ts  # Hook kick + fs.watch + 轮询 + 游标持久化
@@ -241,21 +256,32 @@ carbon-don/
 │   │   ├── router.ts              # P0(单聊) → P1(Reply) → P2(@Role) → P3 → P4
 │   │   ├── injector.ts            # 四重在场校验 + tmux 注入
 │   │   ├── reaper.ts              # 30s 巡检回收 + 启动孤儿 Role 清理
-│   │   └── hub-http.ts            # 127.0.0.1 控制面（/v1/* + /ingress HMAC）
+│   │   ├── hub-http.ts            # 127.0.0.1 控制面（/v1/* + /ingress HMAC）
+│   │   ├── discover.ts            # 本机 tmux Agent 发现
+│   │   ├── avatars.ts             # 头像池与 Discord CDN 同步
+│   │   ├── media.ts               #  inbound/outbound 图片与文件处理
+│   │   ├── mentions.ts            # @alias / @role / collab  mention 解析
+│   │   └── queue.ts               # 待发消息队列与编辑/撤回
+│   ├── cluster/
+│   │   ├── hub-bridge.ts          # 主 Hub WebSocket 服务端
+│   │   ├── node-runner.ts         # 远端轻量节点运行器（CarbonDonNode）
+│   │   └── protocol.ts            # 集群帧协议与 pane 引用序列化
 │   ├── providers/
 │   │   ├── types.ts               # AgentProvider 接口
 │   │   ├── registry.ts
-│   │   ├── detect-foreground.ts   # 通用前台进程树识别（复用 agent-remote 三道门槛）
+│   │   ├── builtins.ts            # 注册内置 provider
+│   │   ├── shortcuts.ts           # 模型/effort/快捷键映射
+│   │   ├── detect-foreground.ts   # 通用前台进程树识别
 │   │   ├── transcript-io.ts       # byte offset 增量行读取器
-│   │   ├── claude/                # Claude Code provider（detect / normalize / history）
-│   │   └── agy/                   # agy provider（detect / normalize / history）
+│   │   ├── claude/                # Claude Code provider
+│   │   └── agy/                   # agy provider
 │   ├── transports/
 │   │   ├── types.ts               # ChatTransport 抽象接口
 │   │   └── discord/
 │   │       ├── adapter.ts         # ChatTransport 实现
 │   │       ├── webhook.ts         # App Webhook 自动 ensure、切片、附件、按钮
 │   │       ├── roles.ts           # 临时 Role 增删与孤儿清理
-│   │       ├── threads.ts         # 单聊专属 Thread 创建与归档锁定
+│   │       ├── threads.ts         # 单聊专属 Thread/Channel 创建与归档锁定
 │   │       ├── commands.ts        # Slash Commands + 动态 Autocomplete
 │   │       └── format.ts          # 2000字分片 & Markdown 渲染
 │   └── infra/
@@ -270,16 +296,18 @@ carbon-don/
 
 ## 8. Discord 一次性准备清单
 
-1. 新建私人 Discord Server，准备一个主群频道（如 `#warroom`）。
-2. 在 [Discord Developer Portal](https://discord.com/developers/applications) 新建 Application（如 `Carbon Don`）→ **Bot**：
+1. 新建私人 Discord Server，准备一个主群频道（如 `#事务所大厅`）。
+2. 在 [Discord Developer Portal](https://discord.com/developers/applications) 新建 Application（如 `SiliCo` 或 `硅基管家`）→ **Bot**：
    - 获取并保存 **Bot Token**；
-   - 开启 Privileged Gateway Intent：**`MESSAGE CONTENT INTENT`**。
+   - 开启 Privileged Gateway Intent：**`MESSAGE CONTENT INTENT`**（否则 Bot 收不到聊天正文）。
 3. 在 **OAuth2 → URL Generator**：
    - Scopes：`bot`、`applications.commands`；
    - Bot Permissions：
      - `View Channels`
+     - `Manage Channels`（用于创建独立单聊频道；未开启时自动降级为 Thread 子区）
      - `Manage Roles`
      - `Manage Webhooks`
+     - `Manage Messages`
      - `Send Messages`
      - `Send Messages in Threads`
      - `Create Public Threads`
@@ -290,21 +318,31 @@ carbon-don/
      - `Add Reactions`
 4. 打开邀请链接把 Bot 拉进 Server，在 Discord 设置 → 高级中开启 **开发者模式**，复制 **Server ID**、**Channel ID**、**你的 User ID** 填入 `.env`。
 
+> 多机集群场景下，建议把主 Hub 的 `CLUSTER_HOST` 绑定到 Tailscale 内网 IP，并确保节点机可通过该 IP 访问 `CLUSTER_PORT`（默认 `7391`）。
+
 ---
 
 ## 9. 里程碑规划
 
 - **M0 — 立项与设计（已完成）**：仓库骨架 + 定稿设计文档 + Discord 环境准备。
-- **M1 — 最小闭环（MVP）**：
-  - `infra/` + `providers/claude` + `providers/agy`（含 `carbon-don setup` 自动装 hook）
+- **M1 — 最小闭环（MVP，已实现）**：
+  - `infra/` + `providers/claude` + `providers/agy`（含 `silico setup` 自动装 hook）
   - `core/`（SessionIndex / MemberRegistry / TranscriptWatcher / EchoGuard / Router / TmuxInjector / Reaper / Hub HTTP）
-  - `transports/discord/`（Gateway + App Webhook + 临时 Role + 单聊 Thread + `/join` `/leave` `/crew` `/mode` `/all` `/ping` + 退下按钮）
-  - `cli.ts`（`join / leave / crew / setup / doctor`）+ `skills/carbon-don/SKILL.md`
-- **M2 — 体验打磨**：
-  - `/history` 补拉入群前历史、群聊/单聊中途互切（`/solo` `/group`）
+  - `transports/discord/`（Gateway + App Webhook + 临时 Role + 单聊 Thread/Channel + `/agents` `/leave` `/crew` `/mode` `/all` `/ping` + 退下按钮）
+  - `cli.ts`（`join / leave / crew / setup / doctor`）+ `skills/silico/SKILL.md`
+- **M1.5 — 集群与协作（已实现）**：
+  - `src/cluster/` 多机 WebSocket 集群（Hub + Node）
+  - `/tmux` 跨机远程 tmux 控制台
+  - `/keys` 模型/effort/快捷键遥控面板
+  - `/collab` 共享协作群与 hop guard 防循环
+  - `/dm` Bot 私信接待员与个人代理模式
+  - 待发消息队列编辑/撤回与呼吸灯实时进度卡片
+  - `silico service` 跨平台开机自启
+- **M2 — 体验打磨（进行中 / 部分实现）**：
+  - `/history` 补拉入群前历史、群聊/单聊中途互切（`/solo` `/group`，已实现）
   - 可选 `--approval` 开关：Claude Code & `agy` `PreToolUse` 按钮审批
-  - 代理配置优化与 `systemd` 常驻部署文档
-- **M3 — 按需扩展**：
+  - 更完善的代理配置与部署文档
+- **M3 — 按需扩展（未来）**：
   - 新增 `providers/codex` / `providers/pi`
-  - Agent ↔ Agent 群内互 `@`（本地总线路由）
+  - Agent ↔ Agent 群内互 `@`（已在 `/collab` 中部分支持）
   - 多作战频道（按项目进不同频道）
