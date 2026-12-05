@@ -1626,4 +1626,62 @@ describe('Discord Format', () => {
     assert.equal(sentPayloads[1]!.content, undefined);
     assert.ok(Array.isArray(sentPayloads[1]!.embeds) && sentPayloads[1]!.embeds.length === 1);
   });
+
+  it('parses two-line agy status bar with ctx + model-aware gemini/3p quotas', () => {
+    const geminiTwoLine = [
+      '● Explored 1 file (claude-compat.test.ts)',
+      '讨论了 Claude 和 GPT 的对比',
+      '────────────────────────────────────',
+      '[Google AI Ultra] │ ● Gemini 4 Neon (High) │ ctx ████░░░░░░ 40% │ auto │ artifacts:6',
+      'Quota: 3p-5h 100% │ 3p-weekly 100% │ gemini-5h 99% (2h46m) │ gemini-weekly 38% (4d4h)',
+    ].join('\n');
+    const geminiUsage = parseUsageFromScreen(geminiTwoLine, 'agy');
+    assert.deepEqual(geminiUsage, {
+      contextUsedPct: 40,
+      fiveHour: { remainingPct: 99, resetIn: '2h46m' },
+      weekly: { remainingPct: 38, resetIn: '4d4h' },
+    });
+    assert.equal(formatUsageCompact(geminiUsage), '🟢ctx 40% · 🟢5h剩99%(2h46m) · 🟡7d剩38%(4d4h)');
+
+    const claudeOnAgyTwoLine = [
+      '────────────────────────────────────',
+      '[Google AI Ultra] │ ● Claude Opus 4.6 (Thinking) │ ctx ███████░░░ 72% │ auto │ artifacts:2',
+      'Quota: 3p-5h 82% (1h15m) │ 3p-weekly 61% (3d2h) │ gemini-5h 100% │ gemini-weekly 95% (5d1h)',
+    ].join('\n');
+    assert.deepEqual(parseUsageFromScreen(claudeOnAgyTwoLine, 'agy'), {
+      contextUsedPct: 72,
+      fiveHour: { remainingPct: 82, resetIn: '1h15m' },
+      weekly: { remainingPct: 61, resetIn: '3d2h' },
+    });
+
+    const gptOnAgyTwoLine = [
+      '[Google AI Ultra] │ ● GPT-5.2 (High) │ ctx ██░░░░░░░░ 22% │ auto',
+      'Quota: 3p-5h 70% (4h10m) │ 3p-weekly 45% (2d8h) │ gemini-5h 99% (2h46m) │ gemini-weekly 38% (4d4h)',
+    ].join('\n');
+    assert.deepEqual(parseUsageFromScreen(gptOnAgyTwoLine, 'agy'), {
+      contextUsedPct: 22,
+      fiveHour: { remainingPct: 70, resetIn: '4h10m' },
+      weekly: { remainingPct: 45, resetIn: '2d8h' },
+    });
+
+    const defaultNoModelTwoLine = [
+      'ctx ███░░░░░░░ 30% │ auto',
+      'Quota: 3p-5h 100% │ 3p-weekly 100% │ gemini-5h 88% (3h20m) │ gemini-weekly 54% (4d1h)',
+    ].join('\n');
+    assert.deepEqual(parseUsageFromScreen(defaultNoModelTwoLine, 'agy'), {
+      contextUsedPct: 30,
+      fiveHour: { remainingPct: 88, resetIn: '3h20m' },
+      weekly: { remainingPct: 54, resetIn: '4d1h' },
+    });
+
+    const singlePrefixedQuota = [
+      '[Google AI Ultra] │ ● Gemini 4 Neon (High) │ ctx █░░░░░░░░░ 12%',
+      'Quota: 3p-5h 91% (2h05m) │ 3p-weekly 77% (6d1h)',
+    ].join('\n');
+    assert.deepEqual(parseUsageFromScreen(singlePrefixedQuota, 'agy'), {
+      contextUsedPct: 12,
+      fiveHour: { remainingPct: 91, resetIn: '2h05m' },
+      weekly: { remainingPct: 77, resetIn: '6d1h' },
+    });
+  });
 });
