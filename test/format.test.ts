@@ -58,6 +58,89 @@ describe('Discord Format', () => {
     );
   });
 
+  it('converts GFM tables and Discord-unsupported markdown cleanly while preserving code blocks', () => {
+    // 1. 2 列表格（含转义 \|、行内代码 |、<br> 与 file:// 链接）
+    const twoCol = [
+      '| 文件 | 说明 |',
+      '| --- | --- |',
+      '| [hub.ts](file:///abs/hub.ts) | 处理 `a | b` 与 A\\|B<br>补充说明 |',
+      '| `cli.ts` | 新增参数 |',
+    ].join('\n');
+    assert.equal(
+      cleanDiscordMarkdown(twoCol),
+      [
+        '-# 文件 · 说明',
+        '- **`hub.ts`**：处理 `a | b` 与 A|B / 补充说明',
+        '- **`cli.ts`**：新增参数',
+      ].join('\n'),
+    );
+
+    // 2. 紧凑 3 列表格（自动单行，避免双重加粗）
+    const compactThreeCol = [
+      '| 模块 | 状态 | 说明 |',
+      '| :--- | :---: | ---: |',
+      '| **`hub.ts`** | ✅ | 已修复 |',
+      '| `cli.ts` | ⏳ | 待验证 |',
+    ].join('\n');
+    assert.equal(
+      cleanDiscordMarkdown(compactThreeCol),
+      [
+        '- **`hub.ts`** — 状态：✅ · 说明：已修复',
+        '- **`cli.ts`** — 状态：⏳ · 说明：待验证',
+      ].join('\n'),
+    );
+
+    // 3. 宽 3 列表格（超 72 字符自动切为缩进子项）
+    const wideThreeCol = [
+      '| 能力 | Discord | 飞书 |',
+      '|---|---|---|',
+      '| 多马甲头像 | 支持 Webhook 每条消息独立更换头像和昵称，视觉辨识度高 | 单 Bot 固定头像，需要通过标题栏或独立小群来区分 |',
+    ].join('\n');
+    assert.equal(
+      cleanDiscordMarkdown(wideThreeCol),
+      [
+        '- **多马甲头像**',
+        '  - Discord：支持 Webhook 每条消息独立更换头像和昵称，视觉辨识度高',
+        '  - 飞书：单 Bot 固定头像，需要通过标题栏或独立小群来区分',
+      ].join('\n'),
+    );
+
+    // 4. #### 标题、分割线、任务复选框、<br> 与围栏代码块隔离
+    const mixed = [
+      '#### 详细清单',
+      '---',
+      '- [x] 表格转换',
+      '- [ ] 待办事项<br>第二行',
+      '保留行内代码 `<br>` 不误改',
+      '```markdown',
+      '#### 代码块内标题不动',
+      '| A | B |',
+      '|---|---|',
+      '| 1 | 2 |',
+      '---',
+      '- [ ] [keep.ts](file:///abs/keep.ts)<br>',
+      '```',
+    ].join('\n');
+    assert.equal(
+      cleanDiscordMarkdown(mixed),
+      [
+        '**详细清单**',
+        '──────────',
+        '- ☑️ 表格转换',
+        '- ☐ 待办事项\n第二行',
+        '保留行内代码 `<br>` 不误改',
+        '```markdown',
+        '#### 代码块内标题不动',
+        '| A | B |',
+        '|---|---|',
+        '| 1 | 2 |',
+        '---',
+        '- [ ] [keep.ts](file:///abs/keep.ts)<br>',
+        '```',
+      ].join('\n'),
+    );
+  });
+
   it('splits long fenced code blocks while keeping fences balanced', () => {
     const body = '```ts\n' + Array.from({ length: 40 }, (_, i) => `const line_${i} = "hello world";`).join('\n') + '\n```';
     const chunks = splitDiscordMessage(body, 300);
