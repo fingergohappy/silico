@@ -21,7 +21,7 @@ const SYSTEM_EMBED_PREFIXES = [
   '🛑 已达',
 ];
 
-const QUOTE_BANNER_LINE_RE = /^>\s*(?:↳|💻|🔗|↩️|🔁|⌨️|❓)\s*/u;
+const QUOTE_BANNER_LINE_RE = /^>\s*(?:↳|💻|🔗|↩️|🔁|⌨️|❓|⚙️)\s*/u;
 
 /** 剥离 Webhook 马甲显示名前导 Emoji 与空格（如「🟠 sam-后端」→「sam-后端」）。 */
 export function stripLeadingPersonaEmoji(raw: string): string {

@@ -61,7 +61,7 @@ export type PromptQuestion = {
 };
 
 export type ChatEntry = {
-  role: 'user' | 'assistant' | 'tool' | 'thinking' | 'tool_result' | 'question';
+  role: 'user' | 'assistant' | 'tool' | 'thinking' | 'tool_result' | 'question' | 'background';
   text: string;
   /** 仅当 role === 'assistant' 时有意义：true 表示本轮最终答复（非中间过渡/工具调用） */
   isFinal?: boolean;

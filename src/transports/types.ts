@@ -87,8 +87,8 @@ export type PermissionPromptPayload = {
 export type OutboundReplyRef = {
   /** 触发本轮进展/答复的原始消息内容 */
   text: string;
-  /** 消息来源：Discord 群/单聊、本地终端输入、交互选择题回答、本地队友互 @ 或协作群外部来源 */
-  source: 'discord' | 'terminal' | 'question' | 'agent' | 'peer';
+  /** 消息来源：Discord 群/单聊、本地终端输入、交互选择题回答、本地队友互 @、协作群外部来源或后台任务/定时任务/子任务回报 */
+  source: 'discord' | 'terminal' | 'question' | 'agent' | 'peer' | 'background';
   /** 来源展示名（source === 'agent' | 'peer' 时用于显示「来自 @xxx」） */
   fromAlias?: string;
   /** 仅 source === 'peer' 时记录外部协作者身份，供议事厅答复时自动 @ 回去 */

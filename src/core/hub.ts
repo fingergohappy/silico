@@ -21,6 +21,7 @@ import {
   type NodeToHubFrame,
   type SerializedFilePayload,
 } from '../cluster/protocol.ts';
+import { parseInterAgentTmuxSummary } from './background.ts';
 import { loadAgentQuickCommands, loadTmuxQuickCommands } from '../config.ts';
 import { logger } from '../infra/logger.ts';
 import {
@@ -1008,7 +1009,11 @@ export class CarbonDonHub {
     try {
       const { entries } = await this.#fetchHistoryForMember(member, 2, 5_000);
       const turns = entries
-        .filter((e) => e.role === 'user' || (e.role === 'assistant' && e.isFinal !== false))
+        .filter(
+          (e) =>
+            (e.role === 'user' && parseInterAgentTmuxSummary(e.text) === null) ||
+            (e.role === 'assistant' && e.isFinal !== false),
+        )
         .slice(-2);
       if (!turns.length) return;
 
@@ -1417,7 +1422,9 @@ export class CarbonDonHub {
           Math.max(1, Math.min(limit, 20)),
         );
         const turns = entries.filter(
-          (e) => e.role === 'user' || (e.role === 'assistant' && e.isFinal !== false),
+          (e) =>
+            (e.role === 'user' && parseInterAgentTmuxSummary(e.text) === null) ||
+            (e.role === 'assistant' && e.isFinal !== false),
         );
         if (!turns.length) return `未找到 **${m.alias}** 的原生会话历史。`;
         // 一条消息一条消息分开推送，明确区分「我的话」与「Agent 的话」
@@ -4164,6 +4171,28 @@ export class CarbonDonHub {
           liveTouched = true;
           continue;
         }
+        // 跨 pane / 跨 Agent 的 tmux-dispatch / tmux-reply 协同消息归类为后台任务，绝不冒充老大终端发言
+        const interAgentSummary = parseInterAgentTmuxSummary(
+          entry.text,
+          (paneId) => this.registry.findByPane(paneId, member.nodeId ?? '')?.alias,
+        );
+        if (interAgentSummary !== null) {
+          const bgPrompt: OutboundReplyRef = { text: interAgentSummary, source: 'background' };
+          this.#setCurrentPrompt(member.id, bgPrompt);
+          const existingTurn = this.liveProgress.get(member.id);
+          if (existingTurn && existingTurn.items.length === 0 && !existingTurn.prompt) {
+            this.liveProgress.setPrompt(member.id, bgPrompt);
+          } else {
+            const lm = this.#liveModeFor(member);
+            this.liveProgress.beginTurn(member.id, {
+              active: lm.active,
+              compact: lm.compact,
+              prompt: bgPrompt,
+            });
+          }
+          liveTouched = true;
+          continue;
+        }
         // 终端直接输入开启新一轮：优先复用刚由 user_prompt hook 建立的空实况卡，避免重复发卡
         const termPrompt: OutboundReplyRef = { text: entry.text, source: 'terminal' };
         this.#setCurrentPrompt(member.id, termPrompt);
@@ -4181,6 +4210,18 @@ export class CarbonDonHub {
         liveTouched = true;
         const clipped = entry.text.length > 500 ? `${entry.text.slice(0, 499)}…` : entry.text;
         userEchoPackets.push({ style: 'user_echo', text: clipped });
+        continue;
+      }
+
+      if (entry.role === 'background') {
+        if (sawFinalReply) {
+          await flushCompletedReplies(false);
+        }
+        const bgPrompt: OutboundReplyRef = { text: entry.text, source: 'background' };
+        this.#setCurrentPrompt(member.id, bgPrompt);
+        if (this.liveProgress.get(member.id)) {
+          this.liveProgress.setPrompt(member.id, bgPrompt);
+        }
         continue;
       }
 
@@ -4206,6 +4247,8 @@ export class CarbonDonHub {
         liveTouched = true;
         continue;
       }
+
+      if (entry.role !== 'assistant') continue;
 
       // assistant 最终答复
       sawFinalReply = true;
@@ -4290,7 +4333,14 @@ export class CarbonDonHub {
       for (let i = entries.length - 1; i >= 0; i--) {
         const e = entries[i]!;
         if (e.role === 'user' && e.text.trim()) {
-          const recovered: OutboundReplyRef = { text: e.text.trim(), source: 'terminal' };
+          const interAgent = parseInterAgentTmuxSummary(
+            e.text,
+            (paneId) => this.registry.findByPane(paneId, member.nodeId ?? '')?.alias,
+          );
+          const recovered: OutboundReplyRef =
+            interAgent !== null
+              ? { text: interAgent, source: 'background' }
+              : { text: e.text.trim(), source: 'terminal' };
           this.#setCurrentPrompt(member.id, recovered);
           return recovered;
         }

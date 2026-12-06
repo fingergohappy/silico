@@ -532,6 +532,7 @@ describe('Claude JSONL 真实形态解析', () => {
       // 真实拆行形态下引导语与 AskUserQuestion 分属两行（同一 message.id）：并回问题卡片
       ['question', '需要确认下方案', undefined],
       ['tool_result', 'User has answered your questions: 修实现', undefined],
+      ['background', '后台任务 x (completed)', undefined],
       ['user', '看下这张截图\n[图片]', undefined],
       ['thinking', '已修好', undefined],
       ['assistant', '已修复 auth 实现，测试全部通过。', true],
@@ -565,6 +566,59 @@ describe('Claude JSONL 真实形态解析', () => {
         ['tool', 'Read(/a)', undefined],
         ['user', '! git status', undefined],
         ['user', 'Task document: /a.md\n\n去做任务', undefined],
+      ],
+    );
+  });
+
+  it('emits background entries for task-notification and scheduled prompts while skipping compact summaries and system records', () => {
+    const u = (content: unknown, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ type: 'user', isSidechain: false, message: { role: 'user', content }, ...extra });
+    const entries = parseClaudeLines([
+      // 后台命令完成通知（带 &amp; HTML 实体）
+      u(
+        '<task-notification>\n<task-id>buqnz682s</task-id>\n<status>completed</status>\n<summary>Background command "cd /repo &amp;&amp; npm test" completed (exit code 0)</summary>\n</task-notification>',
+        { origin: { kind: 'task-notification', producer: 'session-task' }, promptSource: 'system', turnOrigin: 'task_notification' },
+      ),
+      // 后台子 Agent 完成通知
+      u(
+        '<task-notification>\n<task-id>ab12</task-id>\n<status>completed</status>\n<summary>Agent "Rewrite mechanics tests" finished</summary>\n</task-notification>',
+        { origin: { kind: 'task-notification', producer: 'session-task' }, promptSource: 'system', turnOrigin: 'task_notification' },
+      ),
+      // Monitor 事件通知
+      u(
+        '<task-notification>\n<task-id>b4ok</task-id>\n<summary>Monitor event: "IB-613 lead gate progress"</summary>\n<event>push-check rc=0</event>\n</task-notification>',
+        { origin: { kind: 'task-notification', producer: 'session-task' }, promptSource: 'system', turnOrigin: 'task_notification' },
+      ),
+      // 定时任务（真实日志里带 isMeta: true 与 turnOrigin: 'scheduled'）
+      u('每日模拟盘战绩 (北京交易日收盘后)\n1. 检查是否交易日', {
+        isMeta: true,
+        promptSource: 'system',
+        turnOrigin: 'scheduled',
+      }),
+      // 带 task_notification / scheduled 的压缩摘要必须彻底跳过，不能变成 user 或 background
+      u('This session is being continued from a previous conversation...', {
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        turnOrigin: 'task_notification',
+      }),
+      u('This session is being continued from a previous conversation...', {
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        turnOrigin: 'scheduled',
+      }),
+      // 无 origin 的未知 system 记录不能漏成 user
+      u('Internal system trigger without origin', {
+        promptSource: 'system',
+      }),
+    ]);
+
+    assert.deepEqual(
+      entries.map((e) => [e.role, e.text]),
+      [
+        ['background', 'Background command "cd /repo && npm test" completed (exit code 0)'],
+        ['background', 'Agent "Rewrite mechanics tests" finished'],
+        ['background', 'Monitor event: "IB-613 lead gate progress"'],
+        ['background', '定时任务：每日模拟盘战绩 (北京交易日收盘后)'],
       ],
     );
   });

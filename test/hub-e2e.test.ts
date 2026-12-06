@@ -2085,4 +2085,202 @@ describe('CarbonDonHub End-to-End (MockTransport + HTTP Ingress)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('classifies Claude task-notification and inter-agent tmux channel replies as background instead of user_echo', async () => {
+    registerProvider(claudeProvider);
+    const dir = mkdtempSync(join(tmpdir(), 'cd-bg-'));
+    const claudeTranscript = join(dir, 'claude-bg.jsonl');
+    writeFileSync(claudeTranscript, '');
+
+    const registry = new MemberRegistry(join(dir, 'state.json'));
+    const transport = new MockTransport();
+    const hub = new CarbonDonHub({
+      config: {
+        allowedUsers: ['boss_1'],
+        sessionAllowlist: [],
+        reaperIntervalMs: 0,
+        watcherIntervalMs: 0,
+        cursorFile: join(dir, 'cursors.json'),
+      },
+      registry,
+      transport,
+      verifyPresence: async () => 'ok',
+      sendKeysFn: async () => {},
+      modelSwitchWaitMs: 0,
+    });
+
+    const leadMember: Member = {
+      id: 'm_lead',
+      alias: 'review克酱',
+      providerId: 'claude',
+      displayName: 'Claude Code',
+      emoji: '🟠',
+      roleColor: 0xfb6f5f,
+      scope: 'group',
+      notifyMode: 'reply',
+      roleId: 'role_lead',
+      paneId: '%50',
+      panePid: 5000,
+      paneTty: '/dev/pts/50',
+      paneDisplay: 'work · claude · %50',
+      cwd: dir,
+      sessionId: 'claude-bg',
+      transcriptPath: claudeTranscript,
+      joinedAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+    };
+    const peerMember: Member = {
+      ...leadMember,
+      id: 'm_worker',
+      alias: 'lane小弟',
+      roleId: 'role_worker',
+      paneId: '%308',
+      panePid: 3080,
+      paneTty: '/dev/pts/308',
+      paneDisplay: 'work · claude · %308',
+      sessionId: undefined,
+      transcriptPath: undefined,
+    };
+    registry.upsert(leadMember);
+    registry.upsert(peerMember);
+    await hub.watcher.anchorNow(leadMember);
+
+    try {
+      // 1. 先由老大发一条 Discord 指令建立 lastPrompt
+      await hub.handleInboundMessage({
+        userId: 'boss_1',
+        channelId: 'ch_warroom',
+        messageId: 'boss_old_1',
+        mentionedRoleIds: ['role_lead'],
+        text: '<@&role_lead> 帮我看下前两个单子',
+        attachments: [],
+      });
+      appendFileSync(
+        claudeTranscript,
+        [
+          JSON.stringify({
+            type: 'user',
+            origin: { kind: 'human' },
+            message: { role: 'user', content: '帮我看下前两个单子' },
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            message: { id: 'a1', stop_reason: 'end_turn', content: [{ type: 'text', text: '正在看，稍后回报。' }] },
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+
+      // 2. Claude 原生 <task-notification> 唤醒并完成回复 → 不发 user_echo，且 replyTo 切为 background（不沿用旧 Discord 提问）
+      const beforeBg = transport.posted.length;
+      appendFileSync(
+        claudeTranscript,
+        [
+          JSON.stringify({
+            type: 'user',
+            origin: { kind: 'task-notification', producer: 'session-task' },
+            promptSource: 'system',
+            turnOrigin: 'task_notification',
+            message: {
+              role: 'user',
+              content:
+                '<task-notification>\n<task-id>buqnz682s</task-id>\n<status>completed</status>\n<summary>Background command "Retry IB-721 merge" completed (exit code 0)</summary>\n</task-notification>',
+            },
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            message: { id: 'a2', stop_reason: 'end_turn', content: [{ type: 'text', text: 'IB-721 已合入 testing。' }] },
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+      const bgPosts = transport.posted.slice(beforeBg);
+      assert.equal(bgPosts.filter((p) => p.msg.style === 'user_echo').length, 0);
+      const bgReply = bgPosts.find((p) => p.msg.style === 'reply');
+      assert.deepEqual(bgReply?.msg.replyTo, {
+        text: 'Background command "Retry IB-721 merge" completed (exit code 0)',
+        source: 'background',
+      });
+
+      // 3. 无后续发言的静默 <task-notification> 不应弹出空实况卡或任何消息
+      const beforeSilent = transport.posted.length;
+      appendFileSync(
+        claudeTranscript,
+        JSON.stringify({
+          type: 'user',
+          origin: { kind: 'task-notification', producer: 'session-task' },
+          promptSource: 'system',
+          turnOrigin: 'task_notification',
+          message: {
+            role: 'user',
+            content:
+              '<task-notification>\n<task-id>b4ok</task-id>\n<summary>Monitor event: "watch expired"</summary>\n</task-notification>',
+          },
+        }) + '\n',
+      );
+      await hub.watcher.tick();
+      assert.equal(transport.posted.length, beforeSilent);
+
+      // 4. 跨 pane tmux-reply / tmux-dispatch → 不发 user_echo，且 replyTo 切为 background（并解析在场小弟别名）
+      const beforeTmux = transport.posted.length;
+      appendFileSync(
+        claudeTranscript,
+        [
+          JSON.stringify({
+            type: 'user',
+            origin: { kind: 'human' },
+            promptSource: 'typed',
+            turnOrigin: 'human',
+            message: {
+              role: 'user',
+              content:
+                '<pasted_content id="2a84">\nDONE: IB-613 两缺陷已修\nReport in: /repo/docs/tmux-channel/20261205-ib613.md\n\n[reply from tmux pane %308, re: the task you dispatched.]\n</pasted_content id="2a84">',
+            },
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            message: { id: 'a3', stop_reason: 'end_turn', content: [{ type: 'text', text: '收到，准备合入 IB-613。' }] },
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+      const tmuxPosts = transport.posted.slice(beforeTmux);
+      assert.equal(tmuxPosts.filter((p) => p.msg.style === 'user_echo').length, 0);
+      const tmuxReply = tmuxPosts.find((p) => p.msg.style === 'reply');
+      assert.deepEqual(tmuxReply?.msg.replyTo, {
+        text: 'lane小弟 (%308) 回报：DONE: IB-613 两缺陷已修',
+        source: 'background',
+      });
+
+      // 5. 真人本地终端输入仍正常回显 user_echo 与 source: 'terminal'
+      const beforeTerm = transport.posted.length;
+      appendFileSync(
+        claudeTranscript,
+        [
+          JSON.stringify({
+            type: 'user',
+            origin: { kind: 'human' },
+            promptSource: 'typed',
+            turnOrigin: 'human',
+            message: { role: 'user', content: '看下还有没有别的单子' },
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            message: { id: 'a4', stop_reason: 'end_turn', content: [{ type: 'text', text: '都清空了。' }] },
+          }),
+        ].join('\n') + '\n',
+      );
+      await hub.watcher.tick();
+      const termPosts = transport.posted.slice(beforeTerm);
+      assert.equal(termPosts.filter((p) => p.msg.style === 'user_echo').length, 1);
+      const termReply = termPosts.find((p) => p.msg.style === 'reply');
+      assert.deepEqual(termReply?.msg.replyTo, {
+        text: '看下还有没有别的单子',
+        source: 'terminal',
+      });
+    } finally {
+      hub.watcher.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

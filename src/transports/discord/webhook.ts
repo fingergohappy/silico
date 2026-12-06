@@ -205,6 +205,9 @@ export function formatReplyQuoteBanner(replyTo?: OutboundReplyRef, guildId?: str
   if (replyTo.source === 'question') {
     return `> ❓ 选择回答：${clipped}`;
   }
+  if (replyTo.source === 'background') {
+    return `> ⚙️ 后台任务：${clipped}`;
+  }
   if (replyTo.source === 'agent' || replyTo.source === 'peer') {
     const who = replyTo.fromAlias ? `@${replyTo.fromAlias}` : '队友';
     if (effectiveGuildId && replyTo.channelId && replyTo.messageId) {

@@ -419,12 +419,61 @@ function cleanUserText(raw: string): string {
   return text;
 }
 
-/** 非真人发言的 user 记录：isMeta / 压缩摘要 / 后台任务通知 / 额度恢复自动续跑 / 子 Agent 侧链。 */
+function decodeBasicXmlEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function extractTaskNotificationSummary(raw: string): string {
+  const summaries: string[] = [];
+  for (const m of raw.matchAll(/<summary>([\s\S]*?)<\/summary>/gi)) {
+    const cleaned = decodeBasicXmlEntities(m[1] ?? '').replace(/\s+/g, ' ').trim();
+    if (cleaned && !summaries.includes(cleaned)) summaries.push(cleaned);
+  }
+  if (summaries.length) {
+    const joined = summaries.join('；');
+    return joined.length > 180 ? `${joined.slice(0, 179)}…` : joined;
+  }
+  const taskId = /<task-id>([^<]+)<\/task-id>/i.exec(raw)?.[1]?.trim();
+  const status = /<status>([^<]+)<\/status>/i.exec(raw)?.[1]?.trim();
+  if (taskId && status) return `后台任务 ${taskId} (${status})`;
+  if (status) return `后台任务 (${status})`;
+  if (taskId) return `后台任务 ${taskId}`;
+  return '后台任务通知';
+}
+
+function summarizeScheduledPrompt(raw: string): string {
+  const cleaned = raw.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '');
+  const first = cleaned
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!first) return '定时任务';
+  const clipped = first.length > 140 ? `${first.slice(0, 139)}…` : first;
+  return `定时任务：${clipped}`;
+}
+
+function isTaskNotificationRecord(rec: Record<string, unknown>, rawText: string): boolean {
+  const origin = rec.origin as { kind?: unknown } | undefined;
+  if (origin?.kind === 'task-notification') return true;
+  if (rec.turnOrigin === 'task_notification') return true;
+  return /^\s*<task-notification\b/i.test(rawText);
+}
+
+/** 非真人发言的 user 记录：isMeta / 压缩摘要 / 后台任务通知 / 定时任务 / 额度恢复自动续跑 / 子 Agent 侧链。 */
 function isNonHumanUserRecord(rec: Record<string, unknown>): boolean {
   if (rec.isMeta === true || rec.isCompactSummary === true || rec.isVisibleInTranscriptOnly === true) {
     return true;
   }
   if (rec.isSidechain === true) return true;
+  if (rec.promptSource === 'system') return true;
+  if (typeof rec.turnOrigin === 'string' && rec.turnOrigin !== 'human' && rec.turnOrigin !== 'user') {
+    return true;
+  }
   const origin = rec.origin as { kind?: unknown } | undefined;
   return Boolean(origin && typeof origin.kind === 'string' && origin.kind !== 'human');
 }
@@ -517,7 +566,13 @@ export function parseClaudeLines(lines: string[]): ChatEntry[] {
     } catch {
       continue;
     }
-    if (rec.isMeta === true) continue;
+    if (
+      rec.isCompactSummary === true ||
+      rec.isVisibleInTranscriptOnly === true ||
+      rec.isSidechain === true
+    ) {
+      continue;
+    }
     const type = rec.type;
     if (type !== 'user' && type !== 'assistant') continue;
     const message = rec.message as Record<string, unknown> | undefined;
@@ -526,21 +581,30 @@ export function parseClaudeLines(lines: string[]): ChatEntry[] {
     const content = message.content;
 
     if (type === 'user') {
-      // 非真人记录（后台通知 / 压缩摘要 / 自动续跑）不当作老大发言，但其中夹带的 tool_result 仍保留
-      const human = !isNonHumanUserRecord(rec);
       if (typeof content === 'string') {
-        if (!human) continue;
+        if (rec.turnOrigin === 'scheduled') {
+          out.push({ role: 'background', text: summarizeScheduledPrompt(content), ...(ts ? { ts } : {}) });
+          continue;
+        }
+        if (rec.isMeta === true) continue;
+        if (isTaskNotificationRecord(rec, content)) {
+          out.push({ role: 'background', text: extractTaskNotificationSummary(content), ...(ts ? { ts } : {}) });
+          continue;
+        }
+        if (isNonHumanUserRecord(rec)) continue;
         const t = cleanUserText(content);
         if (t) out.push({ role: 'user', text: t, ...(ts ? { ts } : {}) });
         continue;
       }
       if (!Array.isArray(content)) continue;
+      const rawTexts: string[] = [];
       const texts: string[] = [];
       let images = 0;
       for (const block of content) {
         if (!block || typeof block !== 'object') continue;
         const b = block as Record<string, unknown>;
         if (b.type === 'text' && typeof b.text === 'string') {
+          rawTexts.push(b.text);
           const t = cleanUserText(b.text);
           if (t) texts.push(t);
         } else if (b.type === 'image') {
@@ -557,7 +621,17 @@ export function parseClaudeLines(lines: string[]): ChatEntry[] {
           }
         }
       }
-      if (!human) continue;
+      const rawJoined = rawTexts.join('\n');
+      if (rec.turnOrigin === 'scheduled') {
+        out.push({ role: 'background', text: summarizeScheduledPrompt(rawJoined), ...(ts ? { ts } : {}) });
+        continue;
+      }
+      if (rec.isMeta === true) continue;
+      if (isTaskNotificationRecord(rec, rawJoined)) {
+        out.push({ role: 'background', text: extractTaskNotificationSummary(rawJoined), ...(ts ? { ts } : {}) });
+        continue;
+      }
+      if (isNonHumanUserRecord(rec)) continue;
       if (images) texts.push(images > 1 ? `[图片 ×${images}]` : '[图片]');
       if (texts.length) {
         out.push({ role: 'user', text: texts.join('\n'), ...(ts ? { ts } : {}) });
@@ -566,7 +640,7 @@ export function parseClaudeLines(lines: string[]): ChatEntry[] {
     }
 
     // assistant
-    if (rec.isSidechain === true) continue;
+    if (rec.isMeta === true) continue;
     const stopReason = typeof message.stop_reason === 'string' ? message.stop_reason : undefined;
     const msgId = typeof message.id === 'string' ? message.id : '';
 

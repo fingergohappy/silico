@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { MessageFlags } from 'discord.js';
+import { parseInterAgentTmuxSummary } from '../src/core/background.ts';
 import {
   formatUsageCompact,
   formatUsageDetailLine,
@@ -433,6 +434,10 @@ describe('Discord Format', () => {
     assert.equal(
       formatReplyQuoteBanner({ text: '选了方案 A', source: 'question' }, 'g1'),
       '> ❓ 选择回答：选了方案 A',
+    );
+    assert.equal(
+      formatReplyQuoteBanner({ text: 'Background command "npm test" completed', source: 'background' }, 'g1'),
+      '> ⚙️ 后台任务：Background command "npm test" completed',
     );
 
     const samplePrompt = {
@@ -1788,5 +1793,77 @@ describe('Discord Format', () => {
       fiveHour: { remainingPct: 91, resetIn: '2h05m' },
       weekly: { remainingPct: 77, resetIn: '6d1h' },
     });
+  });
+
+  it('parses inter-agent tmux channel messages without false positives on human prompts', () => {
+    const lookup = (paneId: string) => (paneId === '%50' ? 'review克酱' : undefined);
+
+    // 1. tmux-reply with pane id (unjoined & joined)
+    assert.equal(
+      parseInterAgentTmuxSummary(
+        'DONE: PR #805 已合并 testing\nReport in: /repo/docs/tmux-channel/20261205-foo.md\n\n[reply from tmux pane %308, re: the task you dispatched. The status line above is the outcome.]',
+        lookup,
+      ),
+      'pane %308 回报：DONE: PR #805 已合并 testing',
+    );
+    assert.equal(
+      parseInterAgentTmuxSummary(
+        'QUESTION: 请拍板配置方案\nReport in: /repo/docs/tmux-channel/20261205-bar.md\n\n[reply from tmux pane %50, re: the task you dispatched.]',
+        lookup,
+      ),
+      'review克酱 (%50) 回报：QUESTION: 请拍板配置方案',
+    );
+
+    // 2. remote/dispatched agent reply without pane id
+    assert.equal(
+      parseInterAgentTmuxSummary(
+        'BLOCKED: 管理端登录超时\nReport in: /repo/docs/tmux-channel/20261117-ui.md\n\n[reply from a dispatched agent. The status line above is the outcome.]',
+        lookup,
+      ),
+      '子任务回报：BLOCKED: 管理端登录超时',
+    );
+
+    // 3. tmux-dispatch with headline & without headline (filename fallback)
+    assert.equal(
+      parseInterAgentTmuxSummary(
+        'Task document: /repo/docs/tmux-channel/20261205-0659-review.md\nFollow-up: 迁移号更正为 000456\n\n[dispatched from tmux pane %50. That document is the task -- read it.]',
+        lookup,
+      ),
+      'review克酱 (%50) 派发：Follow-up: 迁移号更正为 000456',
+    );
+    assert.equal(
+      parseInterAgentTmuxSummary(
+        'Task document: /repo/docs/tmux-channel/20261205-0659-review.md\n\n[dispatched from tmux pane %99. That document is the task -- read it.]',
+        lookup,
+      ),
+      'pane %99 派发：20261205-0659-review.md',
+    );
+
+    // 4. direct [from tmux pane %N]
+    assert.equal(
+      parseInterAgentTmuxSummary('[from tmux pane %32] T9 关: 退汇 + RFI 都做完了', lookup),
+      'pane %32：T9 关: 退汇 + RFI 都做完了',
+    );
+
+    // 5. unstamped tmux-reply pair
+    assert.equal(
+      parseInterAgentTmuxSummary(
+        'DONE: 25 条 PCM WAV 验证完成\nReport in: /repo/docs/tmux-channel/20261123-wav.md',
+        lookup,
+      ),
+      '子任务回报：DONE: 25 条 PCM WAV 验证完成',
+    );
+
+    // Negative cases: genuine human prompts must return null
+    assert.equal(parseInterAgentTmuxSummary('帮我看下 auth 单测', lookup), null);
+    assert.equal(
+      parseInterAgentTmuxSummary('[From Discord 议事厅 · 外部用户 samgor (@sam) · 非主人] 3、4、5呢？', lookup),
+      null,
+    );
+    assert.equal(parseInterAgentTmuxSummary('Task document: /a.md\n\n去做任务', lookup), null);
+    assert.equal(
+      parseInterAgentTmuxSummary('/repo/docs/tmux-channel/ib711-links.md 你修改完更新这个文档', lookup),
+      null,
+    );
   });
 });
