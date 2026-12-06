@@ -238,6 +238,8 @@ export type CollabPolicy = {
 export type CollabRoomBinding = {
   guildId: string;
   channelId: string;
+  guildName?: string;
+  channelName?: string;
   aliasPrefix?: string;
   boundAt: string;
 };
@@ -247,6 +249,7 @@ export type CollabTrustSnapshot = {
   collabChannelId?: string;
   collabGuildId?: string;
   collabAliasPrefix?: string;
+  collabRooms?: CollabRoomBinding[];
   policy: CollabPolicy;
   autoHopCount: number;
   userAutoHopCount?: number;
@@ -581,12 +584,16 @@ export type TransportHandlers = {
   }): Promise<{ ok: boolean; notice?: string }>;
   getCollabTrustSnapshot?(): CollabTrustSnapshot;
   getCollabRoomBinding?(): CollabRoomBinding | undefined;
+  getCollabRoomBindings?(): CollabRoomBinding[];
   onCollabBind?(args: {
     guildId?: string;
     channelId: string;
     aliasPrefix?: string;
   }): Promise<{ ok: boolean; notice: string; snapshot?: CollabTrustSnapshot }>;
-  onCollabUnbind?(): Promise<{ ok: boolean; notice: string; snapshot?: CollabTrustSnapshot }>;
+  onCollabUnbind?(args?: {
+    guildId?: string;
+    channelId?: string;
+  }): Promise<{ ok: boolean; notice: string; snapshot?: CollabTrustSnapshot }>;
   onCollabConfirmAction?(args: {
     confirmId: string;
     action: CollabConfirmAction;
@@ -772,8 +779,8 @@ export interface ChatTransport {
     | { ok: true; guildId: string; channelId: string; guildName: string; channelName: string }
     | { ok: false; error: string }
   >;
-  /** 可选：在运行期热解绑共享协作频道。 */
-  unbindCollabChannel?(): Promise<void>;
+  /** 可选：在运行期热解绑共享协作频道（传 target 时仅解绑该服务器/频道，缺省解绑全部）。 */
+  unbindCollabChannel?(target?: { guildId?: string; channelId?: string }): Promise<void>;
   /** 可选：列出当前所有可选的共享议事厅文字频道（用于进议事厅频道选择器）。 */
   listCollabChannels?(): Promise<CollabChannelOption[]>;
   /** 可选：按名称在协作频道所在服务器中解析外部可提及目标（Role / 成员 / 外部 Bot）。 */

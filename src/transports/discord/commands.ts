@@ -1656,9 +1656,18 @@ export function buildCollabTrustPanel(
     userMax === 0 ? '关闭（不限）' : `${snapshot.userAutoHopCount ?? 0}/${userMax} 轮`;
   const unkDesc =
     snapshot.policy.unknownPolicy === 'confirm' ? '🛂 弹确认卡' : '🔇 静默忽略';
-  const chDesc = snapshot.collabChannelId
-    ? `<#${snapshot.collabChannelId}>${snapshot.collabAliasPrefix ? `（前缀 \`${snapshot.collabAliasPrefix}\`）` : ''}`
-    : '未绑定（在目标协作频道直接敲 `/collab bind` 即可热绑定，免改 .env）';
+  const rooms = snapshot.collabRooms ?? [];
+  const chDesc =
+    rooms.length > 1
+      ? rooms
+          .map(
+            (r) =>
+              `${r.guildName ? `${r.guildName} ` : ''}<#${r.channelId}>${r.aliasPrefix ? `（前缀 \`${r.aliasPrefix}\`）` : ''}`,
+          )
+          .join('、')
+      : snapshot.collabChannelId
+        ? `${rooms[0]?.guildName ? `${rooms[0].guildName} ` : ''}<#${snapshot.collabChannelId}>${snapshot.collabAliasPrefix ? `（前缀 \`${snapshot.collabAliasPrefix}\`）` : ''}`
+        : '未绑定（在目标协作频道直接敲 `/collab bind` 即可热绑定，免改 .env）';
   const memberList = snapshot.collabMembers.length
     ? snapshot.collabMembers.map((m) => `\`@${m.alias}\``).join('、')
     : '暂无（用 `/collab join` 或点卡片「🤝 派入协作群」）';
@@ -1810,7 +1819,7 @@ export function buildCollabTrustPanel(
     footerBtns.push(
       new ButtonBuilder()
         .setCustomId(`${COLLAB_TRUST_BTN_PREFIX}unbind`)
-        .setLabel('解绑协作群')
+        .setLabel(rooms.length > 1 ? '解绑全部协作群' : '解绑协作群')
         .setEmoji('🔌')
         .setStyle(ButtonStyle.Danger),
     );
@@ -2354,6 +2363,15 @@ export function buildMemberControlPanel(
         .setEmoji('🏠')
         .setStyle(ButtonStyle.Secondary),
     );
+    if (opts.collabEnabled) {
+      scopeRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${member.id}`)
+          .setLabel('切换频道')
+          .setEmoji('🏛️')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
   } else {
     scopeRow.addComponents(
       new ButtonBuilder()
@@ -2367,6 +2385,15 @@ export function buildMemberControlPanel(
         .setEmoji('💬')
         .setStyle(ButtonStyle.Secondary),
     );
+    if (opts.collabEnabled) {
+      scopeRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${SWITCH_SCOPE_BTN_PREFIX}c:${member.id}`)
+          .setLabel('切换频道')
+          .setEmoji('🏛️')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
   }
   container.addActionRowComponents(scopeRow);
 
@@ -3547,7 +3574,7 @@ function buildCollabSlashCommand() {
     .addSubcommand((sub) =>
       sub
         .setName('unbind')
-        .setDescription('解绑当前共享协作群（若有已派驻小弟会自动撤回主群）'),
+        .setDescription('解绑协作群（协作服务器内仅解绑该服，主群敲则解绑全部，小弟自动撤回）'),
     )
     .addSubcommand((sub) =>
       sub
@@ -4001,6 +4028,7 @@ export async function handleSlashCommand(
     }): Promise<string>;
     providerIcons?: ProviderIconMap;
     mainChannelId?: string;
+    mainGuildId?: string;
     collabEnabled?: boolean;
     collabChannelId?: string;
     collabGuildIds?: Set<string>;
@@ -4529,7 +4557,17 @@ export async function handleSlashCommand(
           await interaction.editReply('❌ 当前版本未启用协作群解绑能力。');
           return;
         }
-        const res = await handlers.onCollabUnbind();
+        const inBoundCollabGuild = Boolean(
+          interaction.guildId &&
+            extras?.collabGuildIds?.has(interaction.guildId) &&
+            (interaction.guildId !== extras?.mainGuildId ||
+              interaction.channelId === extras?.collabChannelId),
+        );
+        const res = await handlers.onCollabUnbind(
+          inBoundCollabGuild
+            ? { guildId: interaction.guildId ?? undefined, channelId: interaction.channelId }
+            : undefined,
+        );
         await interaction.editReply(res.notice).catch(() => {});
         return;
       }
@@ -4637,9 +4675,22 @@ export async function handleSlashCommand(
         const userMax = snap.policy.userMaxAutoHops ?? 0;
         const userHopDesc =
           userMax === 0 ? '关闭（不限）' : `${snap.userAutoHopCount ?? 0}/${userMax} 轮`;
+        const rooms = snap.collabRooms ?? [];
+        const roomsDesc =
+          rooms.length > 0
+            ? rooms
+                .map(
+                  (r) =>
+                    `${r.guildName ? `**${r.guildName}** ` : ''}<#${r.channelId}>${r.aliasPrefix ? `（前缀 \`${r.aliasPrefix}\`）` : ''}`,
+                )
+                .join(' · ')
+            : `<#${snap.collabChannelId}>`;
         const membersDesc = snap.collabMembers.length
           ? snap.collabMembers
-              .map((m) => `${m.emoji} **${m.alias}** ${m.roleId ? `(<@&${m.roleId}>)` : ''}`)
+              .map(
+                (m) =>
+                  `${m.emoji} **${m.alias}**${m.roleId ? ` (<@&${m.roleId}>)` : ''}${m.collabChannelId ? ` @ <#${m.collabChannelId}>` : ''}`,
+              )
               .join('、')
           : '暂无（用 `/collab join` 派驻）';
         const trustedDesc = snap.trusted.length
@@ -4668,7 +4719,7 @@ export async function handleSlashCommand(
         await interaction.editReply({
           content: [
             `🤝 **共享协作群状态**`,
-            `• 频道：<#${snap.collabChannelId}>`,
+            `• ${rooms.length > 1 ? `已绑定 ${rooms.length} 个服务器` : '频道'}：${roomsDesc}`,
             `• 我方派驻小弟：${membersDesc}`,
             `• 已信任来源：${trustedDesc}`,
             `• Agent 熔断：${hopDesc} · 外部真人熔断：${userHopDesc} · 未信任来源：${snap.policy.unknownPolicy === 'confirm' ? '弹确认卡' : '静默忽略'} · 待确认：${snap.pendingConfirmCount}`,

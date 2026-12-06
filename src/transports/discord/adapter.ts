@@ -250,6 +250,8 @@ export class DiscordTransport implements ChatTransport {
   #collabChannels = new Map<string, TextChannel>();
   #collabWebhooks = new Map<string, Webhook>();
   #collabAliasPrefixes = new Map<string, string>();
+  /** 记录每个已绑定协作服务器的主绑定频道 ID（guildId → channelId） */
+  #boundCollabChannelByGuild = new Map<string, string>();
   /** 协作频道 Webhook ID → 归属 Bot 信息缓存（自动把外部 silico 实例的 Webhook 映射到其 Bot ID） */
   #collabWebhookOwners = new Map<string, { botId?: string; botName?: string; name: string }>();
   #collabWebhooksFetchedAt = new Map<string, number>();
@@ -459,20 +461,29 @@ export class DiscordTransport implements ChatTransport {
       );
     }
 
-    const initialCollab =
-      handlers.getCollabRoomBinding?.() ??
-      (this.#opts.collabChannelId
-        ? {
-            guildId: this.#opts.collabGuildId || guild.id,
-            channelId: this.#opts.collabChannelId,
-            aliasPrefix: this.#opts.collabAliasPrefix,
-          }
-        : undefined);
-    if (initialCollab?.channelId) {
-      const bound = await this.bindCollabChannel(initialCollab);
+    const initialRooms =
+      handlers.getCollabRoomBindings?.() ??
+      (() => {
+        const single = handlers.getCollabRoomBinding?.();
+        if (single?.channelId) return [single];
+        if (this.#opts.collabChannelId) {
+          return [
+            {
+              guildId: this.#opts.collabGuildId || guild.id,
+              channelId: this.#opts.collabChannelId,
+              aliasPrefix: this.#opts.collabAliasPrefix,
+              boundAt: '',
+            },
+          ];
+        }
+        return [];
+      })();
+    for (const room of initialRooms) {
+      const bound = await this.bindCollabChannel(room);
       if (!bound.ok) {
         log.warn('恢复共享协作频道绑定失败（主群不受影响）', {
-          channelId: initialCollab.channelId,
+          guildId: room.guildId,
+          channelId: room.channelId,
           error: bound.error,
         });
       }
@@ -627,7 +638,7 @@ export class DiscordTransport implements ChatTransport {
         guild,
         channel: cachedCh,
         webhook: cachedWh,
-        aliasPrefix: this.#collabAliasPrefixes.get(guild.id) ?? this.#collabAliasPrefix,
+        aliasPrefix: this.#collabAliasPrefixes.get(guild.id),
       };
     }
 
@@ -661,7 +672,7 @@ export class DiscordTransport implements ChatTransport {
       guild,
       channel: textCh,
       webhook,
-      aliasPrefix: this.#collabAliasPrefixes.get(guild.id) ?? this.#collabAliasPrefix,
+      aliasPrefix: this.#collabAliasPrefixes.get(guild.id),
     };
   }
 
@@ -690,6 +701,10 @@ export class DiscordTransport implements ChatTransport {
       throw new Error(`单聊频道 ${member.threadId} 已不存在`);
     }
     return this.#requireWebhook();
+  }
+
+  #hasCollabEnabled(): boolean {
+    return Boolean(this.#collabChannel || this.#collabChannels.size > 0 || this.#collabGuilds.size > 0);
   }
 
   getMainChannelId(): string {
@@ -743,7 +758,9 @@ export class DiscordTransport implements ChatTransport {
             channelId: ch.id,
             channelName: ch.name,
             activeCount: counts.get(ch.id) ?? 0,
-            isDefault: ch.id === this.#collabChannel?.id,
+            isDefault:
+              this.#boundCollabChannelByGuild.get(guild.id) === ch.id ||
+              ch.id === this.#collabChannel?.id,
           });
         }
         continue;
@@ -780,7 +797,9 @@ export class DiscordTransport implements ChatTransport {
           channelId: ch.id,
           channelName: ch.name,
           activeCount: counts.get(ch.id) ?? 0,
-          isDefault: ch.id === this.#collabChannel?.id,
+          isDefault:
+            this.#boundCollabChannelByGuild.get(guild.id) === ch.id ||
+            ch.id === this.#collabChannel?.id,
         });
       }
     }
@@ -830,11 +849,18 @@ export class DiscordTransport implements ChatTransport {
 
       const textCh = collabCh as TextChannel;
       const webhook = await ensureAppWebhook(textCh, this.#client.user.id);
+      const prevBoundChId = this.#boundCollabChannelByGuild.get(collabGuild.id);
+      if (prevBoundChId && prevBoundChId !== textCh.id && collabGuild.id === mainGuild.id) {
+        this.#collabChannels.delete(prevBoundChId);
+        this.#collabWebhooks.delete(prevBoundChId);
+        this.#collabWebhooksFetchedAt.delete(prevBoundChId);
+      }
       this.#collabGuild = collabGuild;
       this.#collabChannel = textCh;
       this.#collabWebhook = webhook;
       const cleanPrefix = args.aliasPrefix?.trim() || undefined;
       this.#collabAliasPrefix = cleanPrefix;
+      this.#boundCollabChannelByGuild.set(collabGuild.id, textCh.id);
       this.#collabGuilds.set(collabGuild.id, collabGuild);
       this.#collabChannels.set(textCh.id, textCh);
       this.#collabWebhooks.set(textCh.id, webhook);
@@ -869,22 +895,72 @@ export class DiscordTransport implements ChatTransport {
     }
   }
 
-  async unbindCollabChannel(): Promise<void> {
-    this.#collabGuild = undefined;
-    this.#collabChannel = undefined;
-    this.#collabWebhook = undefined;
-    this.#collabAliasPrefix = undefined;
-    this.#collabGuilds.clear();
-    this.#collabChannels.clear();
-    this.#collabWebhooks.clear();
-    this.#collabAliasPrefixes.clear();
-    this.#collabWebhookOwners.clear();
-    this.#collabWebhooksFetchedAt.clear();
-    log.info('共享协作频道已解绑');
+  async unbindCollabChannel(target?: { guildId?: string; channelId?: string }): Promise<void> {
+    const targetGuildId =
+      target?.guildId?.trim() ||
+      (target?.channelId ? this.#collabChannels.get(target.channelId.trim())?.guildId : undefined);
+    const targetChannelId = target?.channelId?.trim();
+
+    if (!targetGuildId && !targetChannelId) {
+      this.#collabGuild = undefined;
+      this.#collabChannel = undefined;
+      this.#collabWebhook = undefined;
+      this.#collabAliasPrefix = undefined;
+      this.#boundCollabChannelByGuild.clear();
+      this.#collabGuilds.clear();
+      this.#collabChannels.clear();
+      this.#collabWebhooks.clear();
+      this.#collabAliasPrefixes.clear();
+      this.#collabWebhookOwners.clear();
+      this.#collabWebhooksFetchedAt.clear();
+      log.info('已解绑全部共享协作频道');
+      return;
+    }
+
+    if (targetGuildId) {
+      this.#collabGuilds.delete(targetGuildId);
+      this.#collabAliasPrefixes.delete(targetGuildId);
+      this.#boundCollabChannelByGuild.delete(targetGuildId);
+    }
+    for (const [chId, ch] of [...this.#collabChannels.entries()]) {
+      if (
+        (targetGuildId && ch.guildId === targetGuildId) ||
+        (targetChannelId && chId === targetChannelId)
+      ) {
+        this.#collabChannels.delete(chId);
+        this.#collabWebhooks.delete(chId);
+        this.#collabWebhooksFetchedAt.delete(chId);
+      }
+    }
+
+    // 回退主协作指针到剩余的第一个已绑定服务器（若全部解绑则清空）
+    const nextEntry = this.#boundCollabChannelByGuild.entries().next().value as
+      | [string, string]
+      | undefined;
+    if (nextEntry) {
+      const [nextGuildId, nextChId] = nextEntry;
+      this.#collabGuild = this.#collabGuilds.get(nextGuildId);
+      this.#collabChannel = this.#collabChannels.get(nextChId);
+      this.#collabWebhook = this.#collabWebhooks.get(nextChId);
+      this.#collabAliasPrefix = this.#collabAliasPrefixes.get(nextGuildId);
+    } else {
+      const fallbackCh = this.#collabChannels.values().next().value as TextChannel | undefined;
+      this.#collabChannel = fallbackCh;
+      this.#collabGuild = fallbackCh ? this.#collabGuilds.get(fallbackCh.guildId) : undefined;
+      this.#collabWebhook = fallbackCh ? this.#collabWebhooks.get(fallbackCh.id) : undefined;
+      this.#collabAliasPrefix = fallbackCh
+        ? this.#collabAliasPrefixes.get(fallbackCh.guildId)
+        : undefined;
+    }
+    log.info('已解绑指定共享协作服务器', {
+      guildId: targetGuildId,
+      channelId: targetChannelId,
+      remainingGuilds: this.#collabGuilds.size,
+    });
   }
 
   #isSameGuildCollab(): boolean {
-    return Boolean(this.#collabGuild && this.#guild && this.#collabGuild.id === this.#guild.id);
+    return Boolean(this.#guild && this.#collabGuilds.has(this.#guild.id));
   }
 
   async #ownersHaveMentionEveryone(): Promise<boolean> {
@@ -1117,7 +1193,7 @@ export class DiscordTransport implements ChatTransport {
       channel = this.#requireChannel();
       webhook = this.#requireWebhook();
     }
-    const collabEnabled = Boolean(this.#collabChannel);
+    const collabEnabled = this.#hasCollabEnabled();
 
     let roleId: string | undefined;
     let threadId: string | undefined;
@@ -1222,7 +1298,7 @@ export class DiscordTransport implements ChatTransport {
   async renamePersona(member: Member, oldAlias: string): Promise<string[]> {
     const guild = this.#resolveGuild(member);
     const webhook = await this.#resolveWebhook(member);
-    const collabEnabled = Boolean(this.#collabChannel);
+    const collabEnabled = this.#hasCollabEnabled();
 
     if (member.scope === 'solo') {
       if (member.soloRoomKind === 'channel') {
@@ -1231,10 +1307,9 @@ export class DiscordTransport implements ChatTransport {
         await renameSoloThread(guild, member.threadId, member, this.#localNodeName);
       }
     } else {
-      const roleName =
-        member.scope === 'collab' && this.#collabAliasPrefix
-          ? `${this.#collabAliasPrefix}${member.alias}`
-          : member.alias;
+      const guildPrefix =
+        member.scope === 'collab' ? this.#collabAliasPrefixes.get(guild.id) : undefined;
+      const roleName = guildPrefix ? `${guildPrefix}${member.alias}` : member.alias;
       await renameMemberRole(guild, member.roleId, roleName);
     }
 
@@ -1420,7 +1495,7 @@ export class DiscordTransport implements ChatTransport {
       this.#providerIcons,
       guildId,
       ownerProfile,
-      Boolean(this.#collabChannel),
+      this.#hasCollabEnabled(),
     );
   }
 
@@ -1437,7 +1512,7 @@ export class DiscordTransport implements ChatTransport {
       msg,
       this.#providerIcons,
       guildId,
-      Boolean(this.#collabChannel),
+      this.#hasCollabEnabled(),
     );
   }
 
@@ -2062,9 +2137,13 @@ export class DiscordTransport implements ChatTransport {
         await handleSlashCommand(interaction, wrappedHandlers, {
           clearMessages: (args) => this.#clearChannelMessages(args),
           providerIcons: this.#providerIcons,
+          mainGuildId: this.#opts.guildId,
           mainChannelId: this.#opts.channelId,
-          collabEnabled: Boolean(this.#collabChannel),
-          collabChannelId: this.#collabChannel?.id,
+          collabEnabled: this.#hasCollabEnabled(),
+          collabChannelId:
+            (interaction.guildId
+              ? this.#boundCollabChannelByGuild.get(interaction.guildId)
+              : undefined) ?? this.#collabChannel?.id,
           collabGuildIds: new Set(this.#collabGuilds.keys()),
           onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
         }).catch(async (err) => {
@@ -2095,9 +2174,13 @@ export class DiscordTransport implements ChatTransport {
         await handleSlashCommand(interaction, wrappedHandlers, {
           clearMessages: (args) => this.#clearChannelMessages(args),
           providerIcons: this.#providerIcons,
+          mainGuildId: this.#opts.guildId,
           mainChannelId: this.#opts.channelId,
-          collabEnabled: Boolean(this.#collabChannel),
-          collabChannelId: this.#collabChannel?.id,
+          collabEnabled: this.#hasCollabEnabled(),
+          collabChannelId:
+            (interaction.guildId
+              ? this.#boundCollabChannelByGuild.get(interaction.guildId)
+              : undefined) ?? this.#collabChannel?.id,
           collabGuildIds: new Set(this.#collabGuilds.keys()),
           onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
         }).catch(async (err) => {
@@ -2157,9 +2240,13 @@ export class DiscordTransport implements ChatTransport {
       await handleSlashCommand(interaction, this.#handlers, {
         clearMessages: (args) => this.#clearChannelMessages(args),
         providerIcons: this.#providerIcons,
+        mainGuildId: this.#opts.guildId,
         mainChannelId: this.#opts.channelId,
-        collabEnabled: Boolean(this.#collabChannel),
-        collabChannelId: this.#collabChannel?.id,
+        collabEnabled: this.#hasCollabEnabled(),
+        collabChannelId:
+          (interaction.guildId
+            ? this.#boundCollabChannelByGuild.get(interaction.guildId)
+            : undefined) ?? this.#collabChannel?.id,
         collabGuildIds: new Set(this.#collabGuilds.keys()),
         onPanelSent: (msgId, isV2) => this.#trackEphemeralPanel(msgId, interaction, isV2),
       }).catch(async (err) => {
@@ -2906,7 +2993,7 @@ export class DiscordTransport implements ChatTransport {
       }
       try {
         const panel = buildMemberControlPanel(m, {
-          collabEnabled: Boolean(this.#collabChannel),
+          collabEnabled: this.#hasCollabEnabled(),
           providerIcons: this.#providerIcons,
         });
         await interaction.reply({
@@ -2936,7 +3023,7 @@ export class DiscordTransport implements ChatTransport {
             return;
           }
           const panel = buildMemberControlPanel(updated, {
-            collabEnabled: Boolean(this.#collabChannel),
+            collabEnabled: this.#hasCollabEnabled(),
             providerIcons: this.#providerIcons,
             statusNote: `✅ 推送模式已切换为 \`${level}\``,
           });
@@ -3271,7 +3358,7 @@ export class DiscordTransport implements ChatTransport {
               filter,
               page: 1,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           );
           return;
@@ -3283,7 +3370,7 @@ export class DiscordTransport implements ChatTransport {
             filter,
             page: 1,
             providerIcons: this.#providerIcons,
-            collabEnabled: Boolean(this.#collabChannel),
+            collabEnabled: this.#hasCollabEnabled(),
           }),
         );
       } catch (err) {
@@ -3311,7 +3398,7 @@ export class DiscordTransport implements ChatTransport {
               filter,
               page,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           );
           return;
@@ -3323,7 +3410,7 @@ export class DiscordTransport implements ChatTransport {
             filter,
             page,
             providerIcons: this.#providerIcons,
-            collabEnabled: Boolean(this.#collabChannel),
+            collabEnabled: this.#hasCollabEnabled(),
           }),
         );
       } catch (err) {
@@ -3356,7 +3443,7 @@ export class DiscordTransport implements ChatTransport {
           buildPeekPanel(preview, {
             allPanes,
             providerIcons: this.#providerIcons,
-            collabEnabled: Boolean(this.#collabChannel),
+            collabEnabled: this.#hasCollabEnabled(),
           }),
         );
         this.#trackEphemeralPanel(sent.id, interaction, false);
@@ -3458,7 +3545,7 @@ export class DiscordTransport implements ChatTransport {
               filter,
               page,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           )
           .catch(() => {});
@@ -3493,7 +3580,7 @@ export class DiscordTransport implements ChatTransport {
               filter,
               page,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           )
           .catch(() => {});
@@ -3618,7 +3705,7 @@ export class DiscordTransport implements ChatTransport {
               buildPeekPanel(preview, {
                 allPanes,
                 providerIcons: this.#providerIcons,
-                collabEnabled: Boolean(this.#collabChannel),
+                collabEnabled: this.#hasCollabEnabled(),
               }),
             )
             .catch(() => {});
@@ -3690,7 +3777,7 @@ export class DiscordTransport implements ChatTransport {
               page,
               allPanes: cachedPanes,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           );
           return;
@@ -3715,7 +3802,7 @@ export class DiscordTransport implements ChatTransport {
             page,
             allPanes,
             providerIcons: this.#providerIcons,
-            collabEnabled: Boolean(this.#collabChannel),
+            collabEnabled: this.#hasCollabEnabled(),
           }),
         );
       } catch (err) {
@@ -3774,7 +3861,7 @@ export class DiscordTransport implements ChatTransport {
               return;
             }
             const panel = buildMemberControlPanel(updated, {
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
               providerIcons: this.#providerIcons,
               statusNote: `✅ 回复模式已切换为 \`${level}\``,
             });
@@ -4039,7 +4126,7 @@ export class DiscordTransport implements ChatTransport {
                 filter,
                 page: 1,
                 providerIcons: this.#providerIcons,
-                collabEnabled: Boolean(this.#collabChannel),
+                collabEnabled: this.#hasCollabEnabled(),
               }),
             );
             return;
@@ -4051,7 +4138,7 @@ export class DiscordTransport implements ChatTransport {
               filter,
               page: 1,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           );
         } catch (err) {
@@ -4075,7 +4162,7 @@ export class DiscordTransport implements ChatTransport {
                 filter: selected,
                 page: 1,
                 providerIcons: this.#providerIcons,
-                collabEnabled: Boolean(this.#collabChannel),
+                collabEnabled: this.#hasCollabEnabled(),
               }),
             );
             return;
@@ -4087,7 +4174,7 @@ export class DiscordTransport implements ChatTransport {
               filter: selected,
               page: 1,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           );
         } catch (err) {
@@ -4117,7 +4204,7 @@ export class DiscordTransport implements ChatTransport {
             buildPeekPanel(preview, {
               allPanes,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           );
         } catch (err) {
@@ -4553,7 +4640,7 @@ export class DiscordTransport implements ChatTransport {
                 filter: tracked.filter,
                 page: tracked.page,
                 providerIcons: this.#providerIcons,
-                collabEnabled: Boolean(this.#collabChannel),
+                collabEnabled: this.#hasCollabEnabled(),
               }),
             )
             .catch(() => {});
@@ -4743,7 +4830,7 @@ export class DiscordTransport implements ChatTransport {
               filter: tracked.filter,
               page: tracked.page,
               providerIcons: this.#providerIcons,
-              collabEnabled: Boolean(this.#collabChannel),
+              collabEnabled: this.#hasCollabEnabled(),
             }),
           )
           .catch(() => {});

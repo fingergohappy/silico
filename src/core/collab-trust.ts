@@ -20,12 +20,13 @@ type PersistedCollabTrust = {
   version: 1;
   policy: CollabPolicy;
   /**
-   * 动态绑定的协作频道（通过 Discord `/collab bind` 写入）：
-   *  - undefined：从未在 Discord 里动态设置，回退使用 .env 里的 COLLAB_CHANNEL_ID；
-   *  - null：已通过 `/collab unbind` 显式解绑，不再回退 .env；
-   *  - CollabRoomBinding：生效中的动态绑定。
+   * 动态绑定的协作频道（兼容旧版单 room 与新版多服务器 rooms[]）：
+   *  - rooms 缺省且 room === undefined：从未在 Discord 里动态设置，回退使用 .env 里的 COLLAB_CHANNEL_ID；
+   *  - rooms === [] 或 room === null：已显式解绑全部，不再回退 .env；
+   *  - rooms 非空：生效中的多服务器动态绑定列表（每个服务器保留一个主绑定频道与可选前缀）。
    */
   room?: CollabRoomBinding | null;
+  rooms?: CollabRoomBinding[];
   trusted: Record<string, TrustedPeer>;
   blocked: Record<string, BlockedPeer>;
 };
@@ -48,10 +49,28 @@ function defaultPolicy(
   };
 }
 
+function normalizeRoomBinding(raw: Partial<CollabRoomBinding> | null | undefined): CollabRoomBinding | null {
+  const guildId = typeof raw?.guildId === 'string' ? raw.guildId.trim() : '';
+  const channelId = typeof raw?.channelId === 'string' ? raw.channelId.trim() : '';
+  if (!guildId || !channelId) return null;
+  return {
+    guildId,
+    channelId,
+    ...(typeof raw?.guildName === 'string' && raw.guildName.trim() ? { guildName: raw.guildName.trim() } : {}),
+    ...(typeof raw?.channelName === 'string' && raw.channelName.trim()
+      ? { channelName: raw.channelName.trim() }
+      : {}),
+    ...(typeof raw?.aliasPrefix === 'string' && raw.aliasPrefix.trim()
+      ? { aliasPrefix: raw.aliasPrefix.trim() }
+      : {}),
+    boundAt: typeof raw?.boundAt === 'string' ? raw.boundAt : '',
+  };
+}
+
 export class CollabTrustStore {
   #file?: string;
   #policy: CollabPolicy;
-  #room: CollabRoomBinding | null | undefined = undefined;
+  #rooms: CollabRoomBinding[] | undefined = undefined;
   #defaultRoom?: CollabRoomBinding;
   #trusted = new Map<string, TrustedPeer>();
   #blocked = new Map<string, BlockedPeer>();
@@ -90,15 +109,23 @@ export class CollabTrustStore {
         blocked: {},
       };
       const loaded = readJson<PersistedCollabTrust>(filePath, empty);
-      if (loaded.room === null) {
-        this.#room = null;
-      } else if (loaded.room?.channelId && loaded.room?.guildId) {
-        this.#room = {
-          guildId: loaded.room.guildId,
-          channelId: loaded.room.channelId,
-          aliasPrefix: loaded.room.aliasPrefix?.trim() || undefined,
-          boundAt: loaded.room.boundAt || '',
-        };
+      if (Array.isArray(loaded.rooms)) {
+        const deduped: CollabRoomBinding[] = [];
+        for (const item of loaded.rooms) {
+          const norm = normalizeRoomBinding(item);
+          if (!norm) continue;
+          const idx = deduped.findIndex((r) => r.guildId === norm.guildId);
+          if (idx >= 0) deduped[idx] = norm;
+          else deduped.push(norm);
+        }
+        this.#rooms = deduped;
+      } else if (loaded.room === null) {
+        this.#rooms = [];
+      } else {
+        const norm = normalizeRoomBinding(loaded.room);
+        if (norm) {
+          this.#rooms = [norm];
+        }
       }
       if (loaded.policy) {
         const maxHops = loaded.policy.maxAutoHops;
@@ -141,33 +168,74 @@ export class CollabTrustStore {
     const payload: PersistedCollabTrust = {
       version: 1,
       policy: this.#policy,
-      ...(this.#room !== undefined ? { room: this.#room } : {}),
+      ...(this.#rooms !== undefined
+        ? { room: this.#rooms[0] ?? null, rooms: this.#rooms }
+        : {}),
       trusted: Object.fromEntries(this.#trusted),
       blocked: Object.fromEntries(this.#blocked),
     };
     writeJsonAtomic(this.#file, payload);
   }
 
-  getRoom(): CollabRoomBinding | undefined {
-    if (this.#room === null) return undefined;
-    if (this.#room) return { ...this.#room };
-    return this.#defaultRoom ? { ...this.#defaultRoom } : undefined;
+  listRooms(): CollabRoomBinding[] {
+    if (this.#rooms !== undefined) {
+      return this.#rooms.map((r) => ({ ...r }));
+    }
+    return this.#defaultRoom ? [{ ...this.#defaultRoom }] : [];
   }
 
-  setRoom(room: { guildId: string; channelId: string; aliasPrefix?: string }): CollabRoomBinding {
+  getRoom(guildId?: string): CollabRoomBinding | undefined {
+    const rooms = this.listRooms();
+    if (guildId?.trim()) {
+      const clean = guildId.trim();
+      const hit = rooms.find((r) => r.guildId === clean);
+      return hit ? { ...hit } : undefined;
+    }
+    return rooms[0] ? { ...rooms[0] } : undefined;
+  }
+
+  setRoom(room: {
+    guildId: string;
+    channelId: string;
+    guildName?: string;
+    channelName?: string;
+    aliasPrefix?: string;
+  }): CollabRoomBinding {
     const entry: CollabRoomBinding = {
       guildId: room.guildId.trim(),
       channelId: room.channelId.trim(),
-      aliasPrefix: room.aliasPrefix?.trim() || undefined,
+      ...(room.guildName?.trim() ? { guildName: room.guildName.trim() } : {}),
+      ...(room.channelName?.trim() ? { channelName: room.channelName.trim() } : {}),
+      ...(room.aliasPrefix?.trim() ? { aliasPrefix: room.aliasPrefix.trim() } : {}),
       boundAt: new Date().toISOString(),
     };
-    this.#room = entry;
+    const next = this.#rooms !== undefined ? this.#rooms.map((r) => ({ ...r })) : [];
+    const idx = next.findIndex((r) => r.guildId === entry.guildId);
+    if (idx >= 0) next[idx] = entry;
+    else next.push(entry);
+    this.#rooms = next;
     this.#persist();
     return { ...entry };
   }
 
+  removeRoom(target: { guildId?: string; channelId?: string }): CollabRoomBinding | undefined {
+    const cur = this.listRooms();
+    const targetGuild = target.guildId?.trim();
+    const targetCh = target.channelId?.trim();
+    const idx = cur.findIndex(
+      (r) =>
+        (Boolean(targetGuild) && r.guildId === targetGuild) ||
+        (Boolean(targetCh) && r.channelId === targetCh),
+    );
+    if (idx < 0) return undefined;
+    const [removed] = cur.splice(idx, 1);
+    this.#rooms = cur;
+    this.#persist();
+    return removed ? { ...removed } : undefined;
+  }
+
   clearRoom(): void {
-    this.#room = null;
+    this.#rooms = [];
     this.#persist();
   }
 

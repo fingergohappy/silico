@@ -64,6 +64,7 @@ class CollabMockTransport implements ChatTransport {
   mainChannelId = 'ch_warroom';
   collabChannelId?: string = 'ch_collab';
   collabGuildId?: string = 'guild_collab';
+  boundRooms = new Map<string, { guildId: string; channelId: string; aliasPrefix?: string }>();
   externalMentions: ResolvedCollabMention[] = [];
   posted: { member: Member; msg: OutboundMessage; messageId: string }[] = [];
   confirmCards: { payload: CollabConfirmCardPayload; messageId: string }[] = [];
@@ -91,18 +92,39 @@ class CollabMockTransport implements ChatTransport {
     if (args.channelId === this.mainChannelId) {
       return { ok: false as const, error: '不能把私人主群绑定为协作群' };
     }
-    this.collabGuildId = args.guildId || 'guild_main';
+    const guildId = args.guildId || 'guild_main';
+    this.boundRooms.set(guildId, {
+      guildId,
+      channelId: args.channelId,
+      aliasPrefix: args.aliasPrefix,
+    });
+    this.collabGuildId = guildId;
     this.collabChannelId = args.channelId;
     return {
       ok: true as const,
-      guildId: this.collabGuildId,
-      channelId: this.collabChannelId,
-      guildName: 'Shared Guild',
-      channelName: 'agent-collab',
+      guildId,
+      channelId: args.channelId,
+      guildName: `Guild-${guildId}`,
+      channelName: `ch-${args.channelId}`,
     };
   }
 
-  async unbindCollabChannel() {
+  async unbindCollabChannel(target?: { guildId?: string; channelId?: string }) {
+    if (target?.guildId || target?.channelId) {
+      for (const [gId, room] of [...this.boundRooms.entries()]) {
+        if (
+          (target.guildId && gId === target.guildId) ||
+          (target.channelId && room.channelId === target.channelId)
+        ) {
+          this.boundRooms.delete(gId);
+        }
+      }
+      const next = [...this.boundRooms.values()][0];
+      this.collabGuildId = next?.guildId;
+      this.collabChannelId = next?.channelId;
+      return;
+    }
+    this.boundRooms.clear();
     this.collabGuildId = undefined;
     this.collabChannelId = undefined;
   }
@@ -739,6 +761,141 @@ describe('CarbonDonHub Collab End-to-End', () => {
       assert.equal(unbind.snapshot.enabled, false);
       assert.equal(registry.get(fe.id)?.scope, 'group');
       assert.equal(hub.collabTrust.getRoom(), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports binding multiple collab servers simultaneously, legacy migration, and per-server unbind', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cd-hub-multi-guild-'));
+    try {
+      const trustFile = join(dir, 'collab-trust.json');
+      // 1. 写入旧版单 room 格式，验证无缝迁移加载
+      writeFileSync(
+        trustFile,
+        JSON.stringify({
+          room: {
+            guildId: 'guild_work',
+            channelId: 'ch_work_1',
+            aliasPrefix: 'work-',
+            boundAt: '2026-04-01T00:00:00.000Z',
+          },
+          trusted: [],
+          policy: { maxAutoHops: 4, userMaxAutoHops: 0, unknownPolicy: 'confirm', defaultTrustMode: 'auto' },
+        }),
+        'utf-8',
+      );
+
+      const transport = new CollabMockTransport();
+      transport.collabChannelId = 'ch_work_1';
+      transport.collabGuildId = 'guild_work';
+      transport.boundRooms.set('guild_work', {
+        guildId: 'guild_work',
+        channelId: 'ch_work_1',
+        aliasPrefix: 'work-',
+      });
+      const registry = new MemberRegistry(join(dir, 'state.json'));
+
+      const hub = new CarbonDonHub({
+        config: {
+          allowedUsers: ['boss_1'],
+          sessionAllowlist: [],
+          reaperIntervalMs: 0,
+          watcherIntervalMs: 0,
+          collabTrustFile: trustFile,
+        },
+        registry,
+        transport,
+        verifyPresence: async () => 'ok',
+        sendKeysFn: async () => {},
+      });
+
+      assert.equal(hub.collabTrust.listRooms().length, 1);
+      assert.equal(hub.collabTrust.getRoom('guild_work')?.channelId, 'ch_work_1');
+
+      const fe = makeMember({ id: 'm_fe', alias: '前端', scope: 'group', roleId: 'r_fe', paneId: '%31' });
+      const be = makeMember({ id: 'm_be', alias: '后端', scope: 'group', roleId: 'r_be', paneId: '%32' });
+      registry.upsert(fe);
+      registry.upsert(be);
+
+      // 2. 把 fe 派驻到工作服
+      const swWork = await hub.switchMemberScope(fe.id, 'collab', {
+        collabChannelId: 'ch_work_1',
+        collabGuildId: 'guild_work',
+      });
+      assert.equal(swWork.ok, true);
+      assert.equal(registry.get(fe.id)?.collabChannelId, 'ch_work_1');
+
+      // 3. 新增绑定第二个服务器（朋友服）：不应撤回工作服里的 fe
+      const bindFriends = await hub.bindCollabChannel({
+        guildId: 'guild_friends',
+        channelId: 'ch_friends_1',
+        aliasPrefix: 'fun-',
+      });
+      assert.equal(bindFriends.ok, true);
+      assert.equal(hub.collabTrust.listRooms().length, 2);
+      assert.equal(registry.get(fe.id)?.scope, 'collab');
+      assert.equal(registry.get(fe.id)?.collabChannelId, 'ch_work_1');
+      assert.equal(bindFriends.snapshot.collabRooms?.length, 2);
+
+      // 4. 持久化重载应完整保留两个服务器
+      const reloaded = new CollabTrustStore(trustFile);
+      assert.equal(reloaded.listRooms().length, 2);
+      assert.equal(reloaded.getRoom('guild_work')?.aliasPrefix, 'work-');
+      assert.equal(reloaded.getRoom('guild_friends')?.aliasPrefix, 'fun-');
+
+      // 5. 把 be 派驻到朋友服，两个服务器的小弟互不干扰
+      const swFriends = await hub.switchMemberScope(be.id, 'collab', {
+        collabChannelId: 'ch_friends_1',
+        collabGuildId: 'guild_friends',
+      });
+      assert.equal(swFriends.ok, true);
+      assert.equal(registry.get(be.id)?.collabChannelId, 'ch_friends_1');
+      assert.equal(registry.get(fe.id)?.collabChannelId, 'ch_work_1');
+
+      // 6. 验证多服 UI 渲染：Trust Panel 显示两个服务器 + "解绑全部协作群" 按钮，Channel Picker 带服务器名前缀
+      const multiPanel = buildCollabTrustPanel(hub.getCollabTrustSnapshot());
+      const panelJson = JSON.stringify(multiPanel.components[0]!.toJSON());
+      assert.match(panelJson, /ch_work_1/);
+      assert.match(panelJson, /ch_friends_1/);
+      assert.match(panelJson, /解绑全部协作群/);
+
+      const picker = buildCollabChannelPicker({
+        mode: 'switch',
+        memberId: fe.id,
+        memberAlias: fe.alias,
+        channels: [
+          {
+            guildId: 'guild_work',
+            guildName: '工作服',
+            channelId: 'ch_work_1',
+            channelName: '研发',
+            activeCount: 1,
+            isDefault: true,
+          },
+          {
+            guildId: 'guild_friends',
+            guildName: '朋友服',
+            channelId: 'ch_friends_1',
+            channelName: '吹水',
+            activeCount: 1,
+            isDefault: true,
+          },
+        ],
+      });
+      const pickerJson = JSON.stringify(picker.components[0]!.toJSON());
+      assert.match(pickerJson, /工作服 · #研发/);
+      assert.match(pickerJson, /朋友服 · #吹水/);
+
+      // 7. 仅解绑朋友服：只撤回朋友服里的 be，工作服里的 fe 保持不动
+      const unbindFriends = await hub.unbindCollabChannel({ guildId: 'guild_friends' });
+      assert.equal(unbindFriends.ok, true);
+      assert.equal(unbindFriends.snapshot.enabled, true);
+      assert.equal(unbindFriends.snapshot.collabRooms?.length, 1);
+      assert.equal(unbindFriends.snapshot.collabGuildId, 'guild_work');
+      assert.equal(registry.get(be.id)?.scope, 'group');
+      assert.equal(registry.get(fe.id)?.scope, 'collab');
+      assert.equal(registry.get(fe.id)?.collabChannelId, 'ch_work_1');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

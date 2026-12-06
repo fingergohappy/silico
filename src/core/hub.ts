@@ -1488,8 +1488,9 @@ export class CarbonDonHub {
       onToggleLiveWatch: (args) => this.toggleLiveWatch(args),
       getCollabTrustSnapshot: () => this.getCollabTrustSnapshot(),
       getCollabRoomBinding: () => this.collabTrust.getRoom(),
+      getCollabRoomBindings: () => this.collabTrust.listRooms(),
       onCollabBind: (args) => this.bindCollabChannel(args),
-      onCollabUnbind: () => this.unbindCollabChannel(),
+      onCollabUnbind: (args) => this.unbindCollabChannel(args),
       onCollabConfirmAction: (args) => this.handleCollabConfirmAction(args),
       onCollabTrustAdd: (peers) => this.handleCollabTrustAdd(peers),
       onCollabTrustAction: (args) => this.handleCollabTrustAction(args),
@@ -4984,13 +4985,17 @@ export class CarbonDonHub {
 
   getCollabTrustSnapshot(): CollabTrustSnapshot {
     this.#prunePendingCollabConfirms();
-    const collabChannelId = this.#transport.getCollabChannelId?.();
-    const collabGuildId = this.#transport.getCollabGuildId?.();
+    const rooms = this.collabTrust.listRooms();
+    const collabChannelId = this.#transport.getCollabChannelId?.() ?? rooms[0]?.channelId;
+    const collabGuildId = this.#transport.getCollabGuildId?.() ?? rooms[0]?.guildId;
+    const primaryRoom =
+      (collabGuildId ? this.collabTrust.getRoom(collabGuildId) : undefined) ?? rooms[0];
     return {
-      enabled: Boolean(collabChannelId),
+      enabled: Boolean(collabChannelId || rooms.length > 0),
       collabChannelId,
       collabGuildId,
-      collabAliasPrefix: this.collabTrust.getRoom()?.aliasPrefix,
+      collabAliasPrefix: primaryRoom?.aliasPrefix,
+      collabRooms: rooms,
       policy: this.collabTrust.getPolicy(),
       autoHopCount: this.#collabAutoHops,
       userAutoHopCount: this.#collabUserAutoHops,
@@ -5014,22 +5019,33 @@ export class CarbonDonHub {
       };
     }
 
-    const prevChannelId = this.#transport.getCollabChannelId?.();
-    const switchingChannel = Boolean(prevChannelId && prevChannelId !== args.channelId);
+    const existingSameGuild = args.guildId
+      ? this.collabTrust.getRoom(args.guildId)
+      : this.collabTrust.getRoom();
+    const switchingSameGuildChannel = Boolean(
+      existingSameGuild && existingSameGuild.channelId !== args.channelId,
+    );
     let recalledCount = 0;
 
-    if (switchingChannel) {
-      const existingCollabs = this.registry.listByScope('collab');
-      for (const m of existingCollabs) {
+    if (switchingSameGuildChannel && existingSameGuild) {
+      const sameChannelMembers = this.registry
+        .listByScope('collab')
+        .filter(
+          (m) =>
+            m.collabChannelId === existingSameGuild.channelId ||
+            (!m.collabChannelId && m.collabGuildId === existingSameGuild.guildId),
+        );
+      for (const m of sameChannelMembers) {
         const sw = await this.switchMemberScope(m.id, m.returnScope ?? 'group');
         if (sw.ok && sw.changed) recalledCount++;
       }
-      for (const c of [...this.#pendingCollabConfirms.values()]) {
+      for (const [cid, c] of [...this.#pendingCollabConfirms.entries()]) {
+        if (c.sourceChannelId !== existingSameGuild.channelId) continue;
         if (c.cardMessageId) {
           await this.#transport.deleteMessage?.(c.sourceChannelId, c.cardMessageId).catch(() => {});
         }
+        this.#pendingCollabConfirms.delete(cid);
       }
-      this.#pendingCollabConfirms.clear();
     }
 
     const res = await this.#transport.bindCollabChannel(args);
@@ -5045,26 +5061,97 @@ export class CarbonDonHub {
     this.collabTrust.setRoom({
       guildId: res.guildId,
       channelId: res.channelId,
+      guildName: res.guildName,
+      channelName: res.channelName,
       aliasPrefix: cleanPrefix,
     });
     this.#collabAutoHops = 0;
     this.#collabUserAutoHops = 0;
 
+    const totalRooms = this.collabTrust.listRooms().length;
     const prefixHint = cleanPrefix ? `（前缀 \`${cleanPrefix}\`）` : '';
+    const multiHint =
+      totalRooms > 1 ? `\n🌐 当前共已接入 **${totalRooms}** 个协作服务器，派驻小弟时可自由选择目标服务器与频道。` : '';
     const recallHint =
-      recalledCount > 0 ? `\n↩️ 已自动将原协作群的 ${recalledCount} 位小弟撤回主群。` : '';
+      recalledCount > 0 ? `\n↩️ 已自动将本服原绑定频道的 ${recalledCount} 位小弟撤回。` : '';
     return {
       ok: true,
       notice:
         `✅ 已将 <#${res.channelId}>（**${res.guildName}** / \`#${res.channelName}\`）绑定为共享协作群${prefixHint}！热生效且重启自动保留。` +
-        `\n💡 现在回主群点小弟卡片的「🤝 派入协作群」或敲 \`/collab join\` 即可派驻小弟。${recallHint}`,
+        `\n💡 现在回主群点小弟卡片的「🏛️ 进议事厅」或敲 \`/collab join\` 即可派驻小弟。${multiHint}${recallHint}`,
       snapshot: this.getCollabTrustSnapshot(),
     };
   }
 
-  async unbindCollabChannel(): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }> {
-    const curChannelId = this.#transport.getCollabChannelId?.() ?? this.collabTrust.getRoom()?.channelId;
-    if (!curChannelId) {
+  async unbindCollabChannel(target?: {
+    guildId?: string;
+    channelId?: string;
+  }): Promise<{ ok: boolean; notice: string; snapshot: CollabTrustSnapshot }> {
+    const rooms = this.collabTrust.listRooms();
+    const targetGuildId = target?.guildId?.trim();
+    const targetChannelId = target?.channelId?.trim();
+
+    if (targetGuildId || targetChannelId) {
+      const matched = rooms.find(
+        (r) =>
+          (Boolean(targetGuildId) && r.guildId === targetGuildId) ||
+          (Boolean(targetChannelId) && r.channelId === targetChannelId),
+      );
+      if (!matched) {
+        return {
+          ok: false,
+          notice: 'ℹ️ 当前服务器尚未绑定为共享协作群。',
+          snapshot: this.getCollabTrustSnapshot(),
+        };
+      }
+
+      let recalledCount = 0;
+      const inTargetMembers = this.registry
+        .listByScope('collab')
+        .filter(
+          (m) => m.collabGuildId === matched.guildId || m.collabChannelId === matched.channelId,
+        );
+      for (const m of inTargetMembers) {
+        const sw = await this.switchMemberScope(m.id, m.returnScope ?? 'group');
+        if (sw.ok && sw.changed) recalledCount++;
+      }
+      for (const [cid, c] of [...this.#pendingCollabConfirms.entries()]) {
+        if (c.sourceGuildId !== matched.guildId && c.sourceChannelId !== matched.channelId) {
+          continue;
+        }
+        if (c.cardMessageId) {
+          await this.#transport.deleteMessage?.(c.sourceChannelId, c.cardMessageId).catch(() => {});
+        }
+        this.#pendingCollabConfirms.delete(cid);
+      }
+
+      await this.#transport.unbindCollabChannel?.({
+        guildId: matched.guildId,
+        channelId: matched.channelId,
+      });
+      this.collabTrust.removeRoom({ guildId: matched.guildId, channelId: matched.channelId });
+      const remaining = this.collabTrust.listRooms().length;
+      if (remaining === 0) {
+        this.#collabAutoHops = 0;
+        this.#collabUserAutoHops = 0;
+      }
+
+      const label = matched.guildName
+        ? `**${matched.guildName}** (<#${matched.channelId}>)`
+        : `<#${matched.channelId}>`;
+      const recallHint =
+        recalledCount > 0 ? `（已自动撤回本服的 ${recalledCount} 位协作小弟）` : '';
+      const remainHint =
+        remaining > 0 ? `；其余 **${remaining}** 个已绑定协作服务器保持不受影响。` : '。';
+      return {
+        ok: true,
+        notice: `🔌 已解绑协作服务器 ${label}${recallHint}${remainHint}`,
+        snapshot: this.getCollabTrustSnapshot(),
+      };
+    }
+
+    const curChannelId = this.#transport.getCollabChannelId?.() ?? rooms[0]?.channelId;
+    if (!curChannelId && !rooms.length) {
       return {
         ok: false,
         notice: 'ℹ️ 当前尚未绑定共享协作频道。',
@@ -5090,10 +5177,14 @@ export class CarbonDonHub {
     this.collabTrust.clearRoom();
 
     const recallHint =
-      recalledCount > 0 ? `（已自动将 ${recalledCount} 位协作小弟撤回主群）` : '';
+      recalledCount > 0 ? `（已自动撤回 ${recalledCount} 位协作小弟）` : '';
+    const scopeText =
+      rooms.length > 1
+        ? `全部 **${rooms.length}** 个共享协作服务器`
+        : `共享协作频道 <#${curChannelId ?? rooms[0]!.channelId}>`;
     return {
       ok: true,
-      notice: `🔌 已解绑共享协作频道 <#${curChannelId}>${recallHint}。随时可在任意目标频道敲 \`/collab bind\` 重新绑定。`,
+      notice: `🔌 已解绑${scopeText}${recallHint}。随时可在任意目标频道敲 \`/collab bind\` 重新绑定。`,
       snapshot: this.getCollabTrustSnapshot(),
     };
   }
