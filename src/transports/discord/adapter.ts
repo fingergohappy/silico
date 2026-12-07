@@ -252,6 +252,8 @@ export class DiscordTransport implements ChatTransport {
   #collabAliasPrefixes = new Map<string, string>();
   /** 记录每个已绑定协作服务器的主绑定频道 ID（guildId → channelId） */
   #boundCollabChannelByGuild = new Map<string, string>();
+  /** 本进程内已成功注册精简 /collab 指令的外部服务器 ID，避免多服启动或重复热绑触发 Discord 60s 限流 */
+  #registeredCollabCommandGuilds = new Set<string>();
   /** 协作频道 Webhook ID → 归属 Bot 信息缓存（自动把外部 silico 实例的 Webhook 映射到其 Bot ID） */
   #collabWebhookOwners = new Map<string, { botId?: string; botName?: string; name: string }>();
   #collabWebhooksFetchedAt = new Map<string, number>();
@@ -389,19 +391,7 @@ export class DiscordTransport implements ChatTransport {
     });
     this.#client.on(Events.GuildCreate, (newGuild) => {
       if (newGuild.id === this.#opts.guildId) return;
-      void registerCollabGuildCommands(newGuild)
-        .then(() =>
-          log.info('Bot 加入新服务器，已自动注册 /collab 指令（可直接敲 /collab bind）', {
-            guild: newGuild.name,
-            guildId: newGuild.id,
-          }),
-        )
-        .catch((err) =>
-          log.warn('在新加入服务器注册 /collab 指令失败', {
-            guild: newGuild.name,
-            err: String(err),
-          }),
-        );
+      void this.#ensureCollabGuildCommands(newGuild, 'warn', true);
     });
     this.#client.on(Events.Error, (err) => log.error('Discord Gateway 错误', err));
     this.#client.on(Events.Warn, (info) => log.warn('Discord Gateway 警告', info));
@@ -450,17 +440,6 @@ export class DiscordTransport implements ChatTransport {
       log.warn('注册 Slash Commands 失败（基础群聊仍可用）', String(err));
     }
 
-    // 为 Bot 所在的其他服务器自动注册精简的 `/collab` 指令，支持直接在任意协作频道里 `/collab bind`（零 .env、免重启）
-    for (const otherGuild of this.#client.guilds.cache.values()) {
-      if (otherGuild.id === guild.id) continue;
-      await registerCollabGuildCommands(otherGuild).catch((err) =>
-        log.debug('在附加服务器注册 /collab 指令失败（忽略）', {
-          guild: otherGuild.name,
-          err: String(err),
-        }),
-      );
-    }
-
     const initialRooms =
       handlers.getCollabRoomBindings?.() ??
       (() => {
@@ -479,7 +458,7 @@ export class DiscordTransport implements ChatTransport {
         return [];
       })();
     for (const room of initialRooms) {
-      const bound = await this.bindCollabChannel(room);
+      const bound = await this.bindCollabChannel(room, { skipCommandRegister: true });
       if (!bound.ok) {
         log.warn('恢复共享协作频道绑定失败（主群不受影响）', {
           guildId: room.guildId,
@@ -487,6 +466,16 @@ export class DiscordTransport implements ChatTransport {
           error: bound.error,
         });
       }
+    }
+
+    // 后台非阻塞刷新外部服务器的 `/collab` 指令（每服去重仅注册一次），避免多服或快速重启命中 Discord 60s 限流拖慢启动
+    const externalGuilds = [...this.#client.guilds.cache.values()].filter((g) => g.id !== guild.id);
+    if (externalGuilds.length) {
+      void (async () => {
+        for (const otherGuild of externalGuilds) {
+          await this.#ensureCollabGuildCommands(otherGuild, 'debug');
+        }
+      })();
     }
 
     const pruned = pruneOldInboxMedia(this.#opts.homeDir);
@@ -807,11 +796,44 @@ export class DiscordTransport implements ChatTransport {
     return options;
   }
 
-  async bindCollabChannel(args: {
-    guildId?: string;
-    channelId: string;
-    aliasPrefix?: string;
-  }): Promise<
+  async #ensureCollabGuildCommands(
+    guild: Guild,
+    logLevel: 'debug' | 'warn' = 'warn',
+    logOnSuccess = false,
+  ): Promise<void> {
+    if (this.#registeredCollabCommandGuilds.has(guild.id)) return;
+    try {
+      await registerCollabGuildCommands(guild);
+      this.#registeredCollabCommandGuilds.add(guild.id);
+      if (logOnSuccess) {
+        log.info('Bot 加入新服务器，已自动注册 /collab 指令（可直接敲 /collab bind）', {
+          guild: guild.name,
+          guildId: guild.id,
+        });
+      }
+    } catch (err) {
+      if (logLevel === 'debug') {
+        log.debug('在附加服务器注册 /collab 指令失败（忽略）', {
+          guild: guild.name,
+          err: String(err),
+        });
+      } else {
+        log.warn('在独立协作服务器注册 /collab 指令失败', {
+          guild: guild.name,
+          err: String(err),
+        });
+      }
+    }
+  }
+
+  async bindCollabChannel(
+    args: {
+      guildId?: string;
+      channelId: string;
+      aliasPrefix?: string;
+    },
+    opts?: { skipCommandRegister?: boolean },
+  ): Promise<
     | { ok: true; guildId: string; channelId: string; guildName: string; channelName: string }
     | { ok: false; error: string }
   > {
@@ -871,10 +893,8 @@ export class DiscordTransport implements ChatTransport {
       }
       await this.#refreshCollabWebhookOwners(textCh);
 
-      if (collabGuild.id !== mainGuild.id) {
-        await registerCollabGuildCommands(collabGuild).catch((err) =>
-          log.warn('在独立协作服务器注册 /collab 指令失败', String(err)),
-        );
+      if (collabGuild.id !== mainGuild.id && !opts?.skipCommandRegister) {
+        await this.#ensureCollabGuildCommands(collabGuild, 'warn');
       }
 
       log.info('共享协作频道已热绑定', {
