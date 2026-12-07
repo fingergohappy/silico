@@ -244,11 +244,26 @@ export async function sendRawKeys(paneId: string, keys: readonly string[]): Prom
   });
 }
 
-/** 抓取 pane 最近可见屏幕内容（用于 /agents 上下文预览，帮助区分同名窗口）。 */
-export async function capturePane(paneId: string, lines = 45): Promise<string> {
+/** 抓取 pane 最近可见屏幕内容（用于 /agents 上下文预览与底栏额度解析）。 */
+export async function capturePane(
+  paneId: string,
+  lines = 45,
+  opts?: { ansi?: boolean },
+): Promise<string> {
   if (!isPaneId(paneId)) throw new TmuxError(`非法 pane id: ${paneId}`);
-  const r = await run(['capture-pane', '-p', '-t', paneId, '-S', `-${lines}`], { timeoutMs: 3000 });
+  const keepAnsi = Boolean(opts?.ansi);
+  const args = keepAnsi
+    ? ['capture-pane', '-e', '-p', '-t', paneId, '-S', `-${lines}`]
+    : ['capture-pane', '-p', '-t', paneId, '-S', `-${lines}`];
+  const r = await run(args, { timeoutMs: 3000 });
   if (r.code !== 0) throw new TmuxError(r.stderr.trim() || 'capture-pane failed');
+  if (keepAnsi) {
+    const rawLines = r.stdout.split('\n').map((l) => l.replace(/\s+$/, ''));
+    const isBlank = (l: string) => l.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trim().length === 0;
+    while (rawLines.length && isBlank(rawLines[rawLines.length - 1]!)) rawLines.pop();
+    while (rawLines.length && isBlank(rawLines[0]!)) rawLines.shift();
+    return rawLines.slice(-28).join('\n');
+  }
   // 去掉 ANSI 控制码与首尾纯空白行
   const stripped = r.stdout.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const rawLines = stripped.split('\n').map((l) => l.replace(/\s+$/, ''));

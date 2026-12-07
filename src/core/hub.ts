@@ -133,7 +133,8 @@ import { MemberRegistry, sanitizeAlias } from './registry.ts';
 import { routeInboundMessage } from './router.ts';
 import { SessionIndex } from './session-index.ts';
 import { TranscriptWatcher } from './transcript-watcher.ts';
-import { parseUsageFromScreen } from './usage.ts';
+import { detectClaudeStatusLinePolarity } from '../providers/claude/models.ts';
+import { parseUsageFromScreen, stripAnsi } from './usage.ts';
 
 const log = logger('hub');
 const PENDING_STALE_MS = 15 * 60_000;
@@ -275,7 +276,7 @@ export class CarbonDonHub {
   #verifyPresence: (member: Member) => Promise<PresenceState>;
   #sendKeysFn?: typeof import('../infra/tmux.ts').sendKeys;
   #sendRawKeysFn: (paneId: string, keys: readonly string[]) => Promise<void>;
-  #capturePaneFn: (paneId: string, lines?: number) => Promise<string>;
+  #capturePaneFn: (paneId: string, lines?: number, opts?: { ansi?: boolean }) => Promise<string>;
   #questionDismissDelayMs: number;
   #permissionCaptureDelayMs: number;
   #modelSwitchWaitMs: number;
@@ -323,7 +324,7 @@ export class CarbonDonHub {
     verifyPresence?: (member: Member) => Promise<PresenceState>;
     sendKeysFn?: typeof import('../infra/tmux.ts').sendKeys;
     sendRawKeysFn?: (paneId: string, keys: readonly string[]) => Promise<void>;
-    capturePaneFn?: (paneId: string, lines?: number) => Promise<string>;
+    capturePaneFn?: (paneId: string, lines?: number, opts?: { ansi?: boolean }) => Promise<string>;
     questionDismissDelayMs?: number;
     permissionCaptureDelayMs?: number;
     modelSwitchWaitMs?: number;
@@ -935,15 +936,28 @@ export class CarbonDonHub {
     if (!res.ok) throw new Error(res.error);
   }
 
-  async #capturePaneForMember(member: Member, lines = 24): Promise<string> {
+  async #capturePaneForMember(
+    member: Member,
+    lines = 24,
+    opts?: { ansi?: boolean },
+  ): Promise<string> {
     if (!member.nodeId) {
-      return this.#capturePaneFn(member.paneId, lines);
+      return this.#capturePaneFn(member.paneId, lines, opts);
     }
     if (!this.#cluster?.isOnline(member.nodeId)) return '';
     return this.#cluster.call(member.nodeId, 'capturePane', {
       paneId: member.paneId,
       lines,
+      ...(opts?.ansi ? { ansi: true } : {}),
     });
+  }
+
+  #parseUsageForMember(member: Member, rawScreenTail: string): UsageSnapshot | undefined {
+    const hints =
+      member.providerId === 'claude' && !member.nodeId
+        ? detectClaudeStatusLinePolarity(process.env, member.transcriptPath)
+        : undefined;
+    return parseUsageFromScreen(rawScreenTail, member.providerId, hints);
   }
 
   async #captureUsageForMember(
@@ -960,10 +974,10 @@ export class CarbonDonHub {
       t.unref?.();
     });
     const tail = await Promise.race([
-      this.#capturePaneForMember(member, 12).catch(() => ''),
+      this.#capturePaneForMember(member, 12, { ansi: true }).catch(() => ''),
       timeout,
     ]);
-    const usage = parseUsageFromScreen(tail, member.providerId);
+    const usage = this.#parseUsageForMember(member, tail);
     this.#usageCache.set(member.id, { usage, at: Date.now() });
     return usage;
   }
@@ -2571,9 +2585,10 @@ export class CarbonDonHub {
   async getMemberKeysView(target: string): Promise<MemberKeysView | null> {
     const member = this.registry.findByTarget(target);
     if (!member) return null;
-    const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const rawScreenTail = await this.#capturePaneForMember(member, 24, { ansi: true }).catch(() => '');
+    const screenTail = stripAnsi(rawScreenTail);
     const modelState = await this.#inspectMemberModelState(member, screenTail);
-    const usage = parseUsageFromScreen(screenTail, member.providerId);
+    const usage = this.#parseUsageForMember(member, rawScreenTail);
     this.#usageCache.set(member.id, { usage, at: Date.now() });
     return {
       member,
@@ -2645,11 +2660,14 @@ export class CarbonDonHub {
     if (waitMs > 0) {
       await new Promise((r) => setTimeout(r, waitMs));
     }
-    const screenTail =
-      waitMs > 0 ? await this.#capturePaneForMember(member, 24).catch(() => '') : '';
+    const rawScreenTail =
+      waitMs > 0
+        ? await this.#capturePaneForMember(member, 24, { ansi: true }).catch(() => '')
+        : '';
+    const screenTail = waitMs > 0 ? stripAnsi(rawScreenTail) : '';
     const modelState =
       waitMs > 0 ? await this.#inspectMemberModelState(member, screenTail) : undefined;
-    const usage = waitMs > 0 ? parseUsageFromScreen(screenTail, member.providerId) : undefined;
+    const usage = waitMs > 0 ? this.#parseUsageForMember(member, rawScreenTail) : undefined;
     if (waitMs > 0) this.#usageCache.set(member.id, { usage, at: Date.now() });
 
     return {
@@ -2729,9 +2747,10 @@ export class CarbonDonHub {
     if (this.#modelSwitchWaitMs > 0) {
       await new Promise((r) => setTimeout(r, this.#modelSwitchWaitMs));
     }
-    const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const rawScreenTail = await this.#capturePaneForMember(member, 24, { ansi: true }).catch(() => '');
+    const screenTail = stripAnsi(rawScreenTail);
     const modelState = await this.#inspectMemberModelState(member, screenTail);
-    const usage = parseUsageFromScreen(screenTail, member.providerId);
+    const usage = this.#parseUsageForMember(member, rawScreenTail);
     this.#usageCache.set(member.id, { usage, at: Date.now() });
     this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
     log.info('已切换小弟模型', {
@@ -2839,9 +2858,10 @@ export class CarbonDonHub {
     if (this.#modelSwitchWaitMs > 0) {
       await new Promise((r) => setTimeout(r, this.#modelSwitchWaitMs));
     }
-    const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const rawScreenTail = await this.#capturePaneForMember(member, 24, { ansi: true }).catch(() => '');
+    const screenTail = stripAnsi(rawScreenTail);
     const modelState = await this.#inspectMemberModelState(member, screenTail);
-    const usage = parseUsageFromScreen(screenTail, member.providerId);
+    const usage = this.#parseUsageForMember(member, rawScreenTail);
     this.#usageCache.set(member.id, { usage, at: Date.now() });
     this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
     log.info('已切换小弟思考强度', {
@@ -2922,9 +2942,10 @@ export class CarbonDonHub {
     if (this.#modelSwitchWaitMs > 0) {
       await new Promise((r) => setTimeout(r, this.#modelSwitchWaitMs));
     }
-    const screenTail = await this.#capturePaneForMember(member, 24).catch(() => '');
+    const rawScreenTail = await this.#capturePaneForMember(member, 24, { ansi: true }).catch(() => '');
+    const screenTail = stripAnsi(rawScreenTail);
     const modelState = await this.#inspectMemberModelState(member, screenTail);
-    const usage = parseUsageFromScreen(screenTail, member.providerId);
+    const usage = this.#parseUsageForMember(member, rawScreenTail);
     this.#usageCache.set(member.id, { usage, at: Date.now() });
     this.registry.patch(member.id, { lastActiveAt: new Date().toISOString() });
     log.info('已向小弟发送 Agent 斜杠命令', {

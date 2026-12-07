@@ -183,7 +183,7 @@ export type NodeRpcMap = {
     result: { ok: true } | { ok: false; error: string };
   };
   capturePane: {
-    params: { paneId: string; lines?: number };
+    params: { paneId: string; lines?: number; ansi?: boolean };
     result: string;
   };
   inspectModelState: {

@@ -28,7 +28,11 @@ import {
   resolveClaudeTranscript,
 } from '../src/providers/claude/history.ts';
 import { claudeProvider, formatClaudeInput } from '../src/providers/claude/index.ts';
-import { detectClaudeModelFromScreen, inspectClaudeModelState } from '../src/providers/claude/models.ts';
+import {
+  detectClaudeModelFromScreen,
+  detectClaudeStatusLinePolarity,
+  inspectClaudeModelState,
+} from '../src/providers/claude/models.ts';
 import { clearProviders, registerProvider } from '../src/providers/registry.ts';
 import { flattenHookReports, manageSkillLinks, runSetup } from '../src/setup.ts';
 
@@ -445,6 +449,80 @@ describe('Claude 模型 / 思考强度按配置目录读取', () => {
     assert.equal(banner?.currentFamilyId, 'opus');
     assert.equal(banner?.currentEffort, 'high');
     assert.equal(banner?.currentModelLabel, 'Opus 5.5');
+  });
+
+  it('auto-detects Claude statusLine polarity (remaining script vs used script vs third-party CLI)', () => {
+    const home = mkdtempSync(join(tmpdir(), 'silico-sl-pol-'));
+    try {
+      // 1. 剩余% 风格脚本（remaining_percentage + 100-u + color_for_remaining）
+      const remDir = join(home, '.claude-rem');
+      mkdirSync(remDir, { recursive: true });
+      const remScript = join(remDir, 'statusline-command.sh');
+      writeFileSync(
+        remScript,
+        [
+          '#!/usr/bin/env bash',
+          'ctx_remaining=$(echo "$input" | jq -r ".context_window.remaining_percentage // empty")',
+          'five_used=$(echo "$input" | jq -r ".rate_limits.five_hour.used_percentage // empty")',
+          'five_int=$(awk -v u="$five_used" "BEGIN{print 100-u}")',
+          'five_color=$(color_for_remaining "$five_int")',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(remDir, 'settings.json'),
+        JSON.stringify({ statusLine: { type: 'command', command: `bash ${remScript}` } }),
+      );
+      assert.deepEqual(
+        detectClaudeStatusLinePolarity({ HOME: home, CLAUDE_CONFIG_DIR: remDir }),
+        { ctxPolarity: 'remaining', quotaPolarity: 'remaining' },
+      );
+
+      // 2. 已用% 风格脚本（直接打印 used_percentage，无 100 - 换算）
+      const usedDir = join(home, '.claude-used');
+      mkdirSync(usedDir, { recursive: true });
+      const usedScript = join(usedDir, 'statusline.sh');
+      writeFileSync(
+        usedScript,
+        [
+          '#!/usr/bin/env bash',
+          'ctx=$(echo "$input" | jq -r ".context_window.used_percentage // empty")',
+          'h5=$(echo "$input" | jq -r ".rate_limits.five_hour.used_percentage // empty")',
+          'd7=$(echo "$input" | jq -r ".rate_limits.seven_day.used_percentage // empty")',
+          'printf "ctx %s%% | 5h %s%% | 7d %s%%" "$ctx" "$h5" "$d7"',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(usedDir, 'settings.json'),
+        JSON.stringify({ statusLine: { type: 'command', command: `bash ${usedScript}` } }),
+      );
+      assert.deepEqual(
+        detectClaudeStatusLinePolarity({ HOME: home, CLAUDE_CONFIG_DIR: usedDir }),
+        { ctxPolarity: 'used', quotaPolarity: 'used' },
+      );
+
+      // 3. 第三方社区 CLI（如 npx ccstatusline）
+      const thirdDir = join(home, '.claude-third');
+      mkdirSync(thirdDir, { recursive: true });
+      writeFileSync(
+        join(thirdDir, 'settings.json'),
+        JSON.stringify({ statusLine: { type: 'command', command: 'npx -y ccstatusline' } }),
+      );
+      assert.deepEqual(
+        detectClaudeStatusLinePolarity({ HOME: home, CLAUDE_CONFIG_DIR: thirdDir }),
+        { ctxPolarity: 'used', quotaPolarity: 'used' },
+      );
+
+      // 4. 未配置 statusLine
+      const emptyDir = join(home, '.claude-empty');
+      mkdirSync(emptyDir, { recursive: true });
+      writeFileSync(join(emptyDir, 'settings.json'), JSON.stringify({ model: 'opus' }));
+      assert.deepEqual(
+        detectClaudeStatusLinePolarity({ HOME: home, CLAUDE_CONFIG_DIR: emptyDir }),
+        {},
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

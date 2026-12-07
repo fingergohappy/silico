@@ -529,7 +529,11 @@ export class CarbonDonNode {
           const targetPane = (await this.#listAllPanesFn()).find((x) => x.paneId === p.paneId);
           if (!targetPane || !this.#isSessionAllowed(targetPane.session)) return '';
         }
-        return this.#capturePaneFn(p.paneId, p.lines ?? 24).catch(() => '');
+        return this.#capturePaneFn(
+          p.paneId,
+          p.lines ?? 24,
+          p.ansi ? { ansi: true } : undefined,
+        ).catch(() => '');
       }
 
       case 'inspectModelState': {

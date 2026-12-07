@@ -6,7 +6,9 @@
  *  - 构造 `/model <alias>` 与 `/effort <level>` TUI 热切换命令。
  */
 import { existsSync, openSync, readFileSync, readSync, closeSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { ParseUsageOptions, UsagePolarity } from '../../core/usage.ts';
 import type { ModelFamilyOption, ModelStateSnapshot } from '../types.ts';
 import { claudeConfigDirFromEnv, claudeConfigDirFromTranscript } from './config-dirs.ts';
 
@@ -24,6 +26,7 @@ type ClaudeSettingsPartial = {
   model?: string;
   effortLevel?: string;
   modelSettings?: Record<string, { effortLevel?: string }>;
+  statusLine?: string | { type?: string; command?: string };
 };
 
 /** 会话所属配置目录：优先由 transcriptPath 反推，其次 CLAUDE_CONFIG_DIR，缺省 ~/.claude。 */
@@ -273,4 +276,185 @@ export function buildClaudeSwitchEffortCommand(effort: string): string | null {
   const clean = effort.trim().toLowerCase();
   if (!VALID_EFFORTS.has(clean)) return null;
   return `/effort ${clean}`;
+}
+
+const INTERPRETER_NAMES = new Set([
+  'env',
+  'bash',
+  'sh',
+  'zsh',
+  'dash',
+  'fish',
+  'node',
+  'bun',
+  'deno',
+  'tsx',
+  'python',
+  'python3',
+  'ruby',
+  'perl',
+]);
+
+const statusLinePolarityCache = new Map<string, ParseUsageOptions>();
+const MAX_STATUSLINE_CACHE = 32;
+const MAX_STATUSLINE_SCRIPT_BYTES = 256 * 1024;
+
+function tokenizeShellCommand(cmd: string): string[] {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === '\\' && quote === '"' && i + 1 < cmd.length) {
+        cur += cmd[++i]!;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+    } else if (ch === '\\' && i + 1 < cmd.length) {
+      cur += cmd[++i]!;
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function expandHomeToken(token: string, env: NodeJS.ProcessEnv): string {
+  const home = env.HOME || homedir();
+  if (token === '~') return home;
+  if (token.startsWith('~/')) return join(home, token.slice(2));
+  if (token.startsWith('$HOME/')) return join(home, token.slice(6));
+  if (token.startsWith('${HOME}/')) return join(home, token.slice(8));
+  return token;
+}
+
+function analyzeStatusLineScriptSource(source: string): ParseUsageOptions {
+  const out: ParseUsageOptions = {};
+
+  // 1. ctx 上下文口径：优先看是否主动取 remaining_percentage 或对 used_percentage 做 100 - 换算
+  if (
+    /context_window\.remaining_percentage/i.test(source) ||
+    /\bctx_(?:remaining|rem|left)\b/i.test(source)
+  ) {
+    out.ctxPolarity = 'remaining';
+  } else if (/context_window\.used_percentage/i.test(source)) {
+    // 只有对 ctx 变量显式做 100 - 减法时才视为 remaining
+    const ctxSub = /ctx[^\n;]*100\s*-\s*[a-zA-Z0-9_$"'().]+/i.test(source);
+    out.ctxPolarity = ctxSub ? 'remaining' : 'used';
+  }
+
+  // 2. 5h / 7d 订阅额度口径：Claude 官方 JSON 仅暴露 used_percentage，未做 100 - 换算即为 used
+  const hasRateLimits = /\b(?:rate_limits|five_hour|seven_day)\b/i.test(source);
+  if (hasRateLimits) {
+    const rateIdx = source.search(/\b(?:rate_limits|five_hour|seven_day)\b/i);
+    const rateSection = rateIdx >= 0 ? source.slice(Math.max(0, rateIdx - 200)) : source;
+    const convertsToRemaining =
+      /\bcolor_for_remaining\b/i.test(source) ||
+      /\b(?:five|week|seven)[_-]?(?:remaining|rem|left)\b/i.test(rateSection) ||
+      /100\s*-\s*[a-zA-Z0-9_$"'().]+/.test(rateSection);
+    const quotaPolarity: UsagePolarity = convertsToRemaining ? 'remaining' : 'used';
+    out.quotaPolarity = quotaPolarity;
+  }
+
+  return out;
+}
+
+/**
+ * 读取 Claude Code `settings.json` 的 `statusLine.command` 并自动嗅探其百分比口径（used vs remaining）：
+ *  - 本地可读脚本文本：按脚本源码判断（mtime 缓存，零重复 IO）；
+ *  - 第三方/编译型工具（如 `npx ccstatusline`、`claude-hud`）：按 Claude 官方 `used_percentage` 惯例给出软默认 `used`；
+ *  - 未配置 `statusLine`：返回 `{}`，不干预纯文本解析默认行为。
+ */
+export function detectClaudeStatusLinePolarity(
+  env: NodeJS.ProcessEnv = process.env,
+  transcriptPath?: string,
+): ParseUsageOptions {
+  const settings = readClaudeSettings(env, transcriptPath);
+  const rawCmd =
+    typeof settings.statusLine === 'string'
+      ? settings.statusLine.trim()
+      : typeof settings.statusLine?.command === 'string'
+        ? settings.statusLine.command.trim()
+        : '';
+  if (!rawCmd) return {};
+
+  const tokens = tokenizeShellCommand(rawCmd);
+  if (!tokens.length) return {};
+
+  // 跳过前置环境变量赋值与解释器名，识别内联脚本（-c/-e）或本地脚本文件路径
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!)) idx++;
+  while (idx < tokens.length) {
+    const base = tokens[idx]!.split('/').pop()?.toLowerCase() ?? '';
+    if (INTERPRETER_NAMES.has(base)) {
+      idx++;
+      while (idx < tokens.length && tokens[idx]!.startsWith('-')) {
+        const flag = tokens[idx]!;
+        if ((flag === '-c' || flag === '-e') && idx + 1 < tokens.length) {
+          const inline = analyzeStatusLineScriptSource(tokens[idx + 1]!);
+          return Object.keys(inline).length
+            ? inline
+            : { quotaPolarity: 'used', ctxPolarity: 'used' };
+        }
+        idx++;
+      }
+      continue;
+    }
+    break;
+  }
+
+  const candidate = tokens[idx];
+  if (candidate) {
+    const resolved = expandHomeToken(candidate, env);
+    if (existsSync(resolved)) {
+      try {
+        const st = statSync(resolved);
+        if (st.isFile() && st.size > 0 && st.size <= MAX_STATUSLINE_SCRIPT_BYTES) {
+          const cacheKey = `${resolved}:${st.mtimeMs}`;
+          const cached = statusLinePolarityCache.get(cacheKey);
+          if (cached) return cached;
+
+          const buf = readFileSync(resolved);
+          const headLen = Math.min(buf.length, 1024);
+          let isBinary = false;
+          for (let i = 0; i < headLen; i++) {
+            if (buf[i] === 0) {
+              isBinary = true;
+              break;
+            }
+          }
+          if (!isBinary) {
+            const analyzed = analyzeStatusLineScriptSource(buf.toString('utf8'));
+            const result: ParseUsageOptions = {
+              quotaPolarity: analyzed.quotaPolarity ?? 'used',
+              ctxPolarity: analyzed.ctxPolarity ?? 'used',
+            };
+            if (statusLinePolarityCache.size >= MAX_STATUSLINE_CACHE) {
+              statusLinePolarityCache.clear();
+            }
+            statusLinePolarityCache.set(cacheKey, result);
+            return result;
+          }
+        }
+      } catch {
+        // 无法读取时回退第三方工具默认口径
+      }
+    }
+  }
+
+  // 非本地文本脚本（如 npx ccstatusline / claude-hud / 编译型二进制）：Claude 官方字段为 used_percentage
+  return { quotaPolarity: 'used', ctxPolarity: 'used' };
 }

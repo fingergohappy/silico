@@ -1795,6 +1795,96 @@ describe('Discord Format', () => {
     });
   });
 
+  it('auto-adapts used vs remaining polarity across explicit cues, ANSI colors, and soft hints', () => {
+    // 1. 显式语义词（used / 已用 / (used) / left / 剩），不把 (used)/(left) 误判为 resetIn 或 tokens
+    const explicitUsed =
+      'Opus 5.5 | ctx 39% used | 5h 4% used (2h10m) | 7d 5% (used)';
+    const u1 = parseUsageFromScreen(explicitUsed, 'claude');
+    assert.deepEqual(u1, {
+      contextUsedPct: 39,
+      fiveHour: { remainingPct: 96, resetIn: '2h10m' },
+      weekly: { remainingPct: 95 },
+    });
+    assert.equal(formatUsageCompact(u1), '🟢ctx 39% · 🟢5h剩96%(2h10m) · 🟢7d剩95%');
+
+    const explicitZh = 'Opus 5.5 | ctx已用39% | 5h已用4% | 7d剩95%';
+    assert.deepEqual(parseUsageFromScreen(explicitZh, 'claude'), {
+      contextUsedPct: 39,
+      fiveHour: { remainingPct: 96 },
+      weekly: { remainingPct: 95 },
+    });
+
+    const explicitLeft = 'Opus 5.5 | ctx 61% (left) | 5h 96% left | 7d 95% (rem)';
+    assert.deepEqual(parseUsageFromScreen(explicitLeft, 'claude'), {
+      contextUsedPct: 39,
+      fiveHour: { remainingPct: 96 },
+      weekly: { remainingPct: 95 },
+    });
+
+    // 2. ANSI 交通灯颜色推断：绿色低数值 => 已用%（Sam 风格）；红色高数值 + 黄色同屏联动 => 已用%
+    const samGreenAnsi =
+      '  ~/ibnk | Opus 5.5 | \x1b[32mctx 39%\x1b[0m | \x1b[32m5h 4%\x1b[0m | \x1b[38;2;80;250;123m7d 5%\x1b[0m';
+    const uSam = parseUsageFromScreen(samGreenAnsi, 'claude', {
+      ctxPolarity: 'used',
+      quotaPolarity: 'used',
+    });
+    assert.deepEqual(uSam, {
+      contextUsedPct: 39,
+      fiveHour: { remainingPct: 96 },
+      weekly: { remainingPct: 95 },
+    });
+    assert.equal(formatUsageCompact(uSam), '🟢ctx 39% · 🟢5h剩96% · 🟢7d剩95%');
+
+    // 即使不传 opts，仅凭绿色 5h 4% / 7d 5% 也能自动判为 used -> 剩 96% / 95%
+    const samColorOnly = '  ~/ibnk | \x1b[32mctx 25%\x1b[0m | \x1b[32m5h 4%\x1b[0m | \x1b[38;5;46m7d 5%\x1b[0m';
+    assert.deepEqual(parseUsageFromScreen(samColorOnly, 'claude'), {
+      contextUsedPct: 25,
+      fiveHour: { remainingPct: 96 },
+      weekly: { remainingPct: 95 },
+    });
+
+    // 同屏联动：5h 88% 红色（已用%）带动中间区间黄色 7d 52% 也按已用% 换算
+    const siblingUsed = '  ~/ibnk | \x1b[31m5h 88%\x1b[0m | \x1b[33m7d 52%\x1b[0m';
+    assert.deepEqual(parseUsageFromScreen(siblingUsed, 'claude'), {
+      fiveHour: { remainingPct: 12 },
+      weekly: { remainingPct: 48 },
+    });
+
+    // 3. 老大风格（剩余% + 绿高/红低 ANSI 颜色）
+    const fingerAnsi =
+      '  ~/code/repo | \x1b[32mctx 68%\x1b[0m | \x1b[32m5h 91%\x1b[90m/2h27m\x1b[0m | \x1b[31m7d 15%\x1b[90m/3d7h\x1b[0m';
+    assert.deepEqual(parseUsageFromScreen(fingerAnsi, 'claude'), {
+      contextUsedPct: 32,
+      fiveHour: { remainingPct: 91, resetIn: '2h27m' },
+      weekly: { remainingPct: 15, resetIn: '3d7h' },
+    });
+
+    // 4. 纯无色裸数字 + 软提示 opts（如脚本嗅探或第三方 statusline 工具）
+    const plainUsed = '  ~/ibnk | Opus 5.5 | ctx 39% | 5h 4% | 7d 5%';
+    assert.deepEqual(
+      parseUsageFromScreen(plainUsed, 'claude', { ctxPolarity: 'used', quotaPolarity: 'used' }),
+      {
+        contextUsedPct: 39,
+        fiveHour: { remainingPct: 96 },
+        weekly: { remainingPct: 95 },
+      },
+    );
+
+    // 5. agy 不受 ANSI 颜色猜测影响（仅按显式词翻转）
+    const agyGreenLow = 'ctx 20% │ \x1b[32m5h 15% (1h)\x1b[0m │ \x1b[32mweek 10% (2d)\x1b[0m';
+    assert.deepEqual(parseUsageFromScreen(agyGreenLow, 'agy'), {
+      contextUsedPct: 20,
+      fiveHour: { remainingPct: 15, resetIn: '1h' },
+      weekly: { remainingPct: 10, resetIn: '2d' },
+    });
+    const agyExplicitUsed = 'ctx 20% │ 5h 15% used (1h) │ week 10% used (2d)';
+    assert.deepEqual(parseUsageFromScreen(agyExplicitUsed, 'agy'), {
+      contextUsedPct: 20,
+      fiveHour: { remainingPct: 85, resetIn: '1h' },
+      weekly: { remainingPct: 90, resetIn: '2d' },
+    });
+  });
+
   it('parses inter-agent tmux channel messages without false positives on human prompts', () => {
     const lookup = (paneId: string) => (paneId === '%50' ? 'review克酱' : undefined);
 
