@@ -35,7 +35,7 @@
 npm install -g https://github.com/fingergohappy/silico/releases/download/nightly/silico-nightly.tgz
 
 # 方式 2：安装最新正式 Release 预构建包（纯 HTTPS，免 git/SSH/tsc）
-npm install -g https://github.com/fingergohappy/silico/releases/download/v0.1.1/silico-0.1.1.tgz
+npm install -g https://github.com/fingergohappy/silico/releases/latest/download/silico-latest.tgz
 
 # 方式 3：本地源码构建并打包安装
 git clone https://github.com/fingergohappy/silico.git
@@ -233,13 +233,16 @@ silico doctor
 ### 平滑升级已有机器（不覆盖 `.env`）
 
 ```bash
-# 主 Hub 机器升级：
-npm install -g https://github.com/fingergohappy/silico/releases/download/nightly/silico-nightly.tgz
+# 主 Hub 机器升级（正式版用 latest，尝鲜 main 用 nightly）：
+npm install -g https://github.com/fingergohappy/silico/releases/latest/download/silico-latest.tgz
 silico setup --autostart
 
 # 远端工作节点升级：
-npm install -g https://github.com/fingergohappy/silico/releases/download/nightly/silico-nightly.tgz
+npm install -g https://github.com/fingergohappy/silico/releases/latest/download/silico-latest.tgz
 silico setup --node --autostart
+
+# 如需升级到 main 分支最新自动构建（nightly），将上面 URL 替换为：
+# https://github.com/fingergohappy/silico/releases/download/nightly/silico-nightly.tgz
 ```
 
 ---
