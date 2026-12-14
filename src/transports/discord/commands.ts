@@ -1021,7 +1021,7 @@ export function buildTmuxNewSessionModal(nodeKey: string, nodeLabel: string): Mo
       new TextInputBuilder()
         .setCustomId('command')
         .setLabel('启动命令（可选）')
-        .setPlaceholder('例如：agy、cl、npm run dev')
+        .setPlaceholder('例如：agy、cl、codex、npm run dev')
         .setStyle(TextInputStyle.Short)
         .setRequired(false)
         .setMaxLength(300),
@@ -1054,7 +1054,7 @@ export function buildTmuxNewWindowModal(
       new TextInputBuilder()
         .setCustomId('window')
         .setLabel('新 Window 名称（可选）')
-        .setPlaceholder('例如：agy、claude、logs')
+        .setPlaceholder('例如：agy、claude、codex、logs')
         .setStyle(TextInputStyle.Short)
         .setRequired(false)
         .setMaxLength(64),
@@ -1072,7 +1072,7 @@ export function buildTmuxNewWindowModal(
       new TextInputBuilder()
         .setCustomId('command')
         .setLabel('启动命令（可选）')
-        .setPlaceholder('例如：agy、cl、git status')
+        .setPlaceholder('例如：agy、cl、codex、git status')
         .setStyle(TextInputStyle.Short)
         .setRequired(false)
         .setMaxLength(300),
@@ -1091,7 +1091,7 @@ export function buildTmuxRunModal(paneRef: string): ModalBuilder {
       new TextInputBuilder()
         .setCustomId('command')
         .setLabel('要发送到终端执行的命令')
-        .setPlaceholder('例如：git status、agy、cl、npm test')
+        .setPlaceholder('例如：git status、agy、cl、codex、npm test')
         .setStyle(TextInputStyle.Paragraph)
         .setRequired(true)
         .setMaxLength(1000),
@@ -1129,7 +1129,9 @@ export function buildPeekPanel(
   const startIdx = (page - 1) * PEEK_PAGE_SIZE;
   const pageTurns = recentTurns.slice(startIdx, startIdx + PEEK_PAGE_SIZE);
 
-  const agentColor = pane.providerId === 'claude' ? 0xfb6f5f : 0x58a6ff;
+  const agentColor =
+    pane.roleColor ??
+    (pane.providerId === 'claude' ? 0xfb6f5f : pane.providerId === 'codex' ? 0x10a37f : 0x58a6ff);
   const providerIcon = opts.providerIcons?.get(pane.providerId.toLowerCase());
   const iconMention = providerMention(pane.providerId, pane.emoji, opts.providerIcons);
   const agentName = pane.memberAlias ?? pane.providerLabel;
@@ -3006,6 +3008,10 @@ function shortcutButtonStyle(tone?: ProviderShortcut['tone']): ButtonStyle {
 
 function formatEffortLabel(effort: string): string {
   switch (effort.toLowerCase()) {
+    case 'none':
+      return 'None';
+    case 'minimal':
+      return 'Min';
     case 'low':
       return 'Low';
     case 'medium':
@@ -3016,6 +3022,10 @@ function formatEffortLabel(effort: string): string {
       return 'XHigh';
     case 'max':
       return 'Max';
+    case 'ultra':
+      return 'Ultra';
+    case 'persistent':
+      return 'Persist';
     case 'auto':
       return 'Auto';
     default:
@@ -3141,20 +3151,23 @@ export function buildKeysPanel(
   }
 
   if (modelState?.supportsEffortSwitch && modelState.availableEfforts.length > 0) {
-    const effortRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
-    for (const eff of modelState.availableEfforts.slice(0, 5)) {
-      const isCurrent = Boolean(
-        modelState.currentEffort && modelState.currentEffort.toLowerCase() === eff.toLowerCase(),
-      );
-      effortRow.addComponents(
-        new ButtonBuilder()
-          .setCustomId(`${KEYS_EFFORT_PREFIX}${member.id}:${eff}`)
-          .setLabel(formatEffortLabel(eff))
-          .setStyle(isCurrent ? ButtonStyle.Primary : ButtonStyle.Secondary)
-          .setDisabled(isCurrent),
-      );
+    const efforts = modelState.availableEfforts.slice(0, 10);
+    for (let i = 0; i < efforts.length; i += 5) {
+      const effortRow = new ActionRowBuilder<MessageActionRowComponentBuilder>();
+      for (const eff of efforts.slice(i, i + 5)) {
+        const isCurrent = Boolean(
+          modelState.currentEffort && modelState.currentEffort.toLowerCase() === eff.toLowerCase(),
+        );
+        effortRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${KEYS_EFFORT_PREFIX}${member.id}:${eff}`)
+            .setLabel(formatEffortLabel(eff))
+            .setStyle(isCurrent ? ButtonStyle.Primary : ButtonStyle.Secondary)
+            .setDisabled(isCurrent),
+        );
+      }
+      container.addActionRowComponents(effortRow);
     }
-    container.addActionRowComponents(effortRow);
     renderedModelSection = true;
   }
 
@@ -3768,7 +3781,7 @@ export function buildSlashCommands() {
           .addStringOption((opt) =>
             opt
               .setName('command')
-              .setDescription('可选：创建后执行的启动命令（如 agy、cl）')
+              .setDescription('可选：创建后执行的启动命令（如 agy、cl、codex）')
               .setAutocomplete(true),
           ),
       )
@@ -3793,7 +3806,7 @@ export function buildSlashCommands() {
           .addStringOption((opt) =>
             opt
               .setName('command')
-              .setDescription('可选：创建后执行的命令（如 agy、cl、git status）')
+              .setDescription('可选：创建后执行的命令（如 agy、cl、codex、git status）')
               .setAutocomplete(true),
           ),
       )
@@ -4179,7 +4192,7 @@ export async function handleSlashCommand(
       const members = handlers.listActiveMembers();
       if (!members.length) {
         await interaction.editReply(
-          '作战室目前空着。在终端跟 Claude / agy 说「join don / 加入 don」或直接用 `/agents` 拉人进来。',
+          '作战室目前空着。在终端跟 Claude / agy / Codex 说「join silico / 加入事务所」或直接用 `/agents` 拉人进来。',
         );
         return;
       }

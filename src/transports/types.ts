@@ -356,6 +356,7 @@ export type DiscoveredPane = {
   providerId: string;
   providerLabel: string;
   emoji: string;
+  roleColor?: number;
   alreadyJoined: boolean;
   memberId?: string;
   memberAlias?: string;

@@ -6,9 +6,11 @@
  */
 import { agyProvider } from './agy/index.ts';
 import { claudeProvider } from './claude/index.ts';
+import { codexProvider } from './codex/index.ts';
 import { registerProvider } from './registry.ts';
 
 export function registerBuiltinProviders(): void {
   registerProvider(claudeProvider);
   registerProvider(agyProvider);
+  registerProvider(codexProvider);
 }

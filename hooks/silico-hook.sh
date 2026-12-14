@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# silico 统一薄 Hook 转发脚本（Claude Code / agy / 后续任意 Provider 共用）。
+# silico 统一薄 Hook 转发脚本（Claude Code / agy / Codex / 后续任意 Provider 共用）。
 #
 #   silico-hook.sh --provider claude
 #   silico-hook.sh --provider agy
+#   silico-hook.sh --provider codex
 #
 # 职责：从 stdin 读原生 Hook JSON → 补 paneId/provider/cwd → HMAC-SHA256 签名 → POST 本机 ingress。
 # 铁律：任何失败都绝不拖垮 Agent —— 永远输出 {}（满足 agy stdout JSON 契约）并 exit 0。

@@ -1718,6 +1718,7 @@ export class CarbonDonHub {
             providerId: rp.providerId,
             providerLabel: rp.providerLabel,
             emoji: rp.emoji,
+            roleColor: getProvider(rp.providerId)?.roleColor,
             alreadyJoined: Boolean(existing),
             memberId: existing?.id,
             memberAlias: existing?.alias,
@@ -1747,6 +1748,7 @@ export class CarbonDonHub {
         providerId: provider.id,
         providerLabel: provider.displayName,
         emoji: provider.emoji,
+        roleColor: provider.roleColor,
         alreadyJoined: Boolean(existing),
         memberId: existing?.id,
         memberAlias: existing?.alias,
@@ -1795,6 +1797,7 @@ export class CarbonDonHub {
         providerId: remote.pane.providerId,
         providerLabel: remote.pane.providerLabel,
         emoji: remote.pane.emoji,
+        roleColor: getProvider(remote.pane.providerId)?.roleColor,
         alreadyJoined: Boolean(existing),
         memberId: existing?.id,
         memberAlias: existing?.alias,
@@ -1830,6 +1833,7 @@ export class CarbonDonHub {
       providerId: provider.id,
       providerLabel: provider.displayName,
       emoji: provider.emoji,
+      roleColor: provider.roleColor,
       alreadyJoined: Boolean(existing),
       memberId: existing?.id,
       memberAlias: existing?.alias,
@@ -2897,7 +2901,7 @@ export class CarbonDonHub {
     if (!trimmed || /[\r\n]/.test(trimmed)) {
       return { ok: false, error: '命令不能为空，且仅支持单行斜杠命令（例如 `/compact`）。' };
     }
-    const cleanCmd = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    const cleanCmd = trimmed.startsWith('/') || trimmed.startsWith('$') ? trimmed : `/${trimmed}`;
     if (cleanCmd.length < 2 || cleanCmd.length > 200) {
       return { ok: false, error: '命令长度不合法（1–200 字）。' };
     }
@@ -3633,7 +3637,13 @@ export class CarbonDonHub {
       return;
     }
 
-    if (ev.type === 'tool_use' && ev.summary === 'AskUserQuestion') {
+    if (
+      ev.type === 'tool_use' &&
+      (ev.summary === 'AskUserQuestion' ||
+        ev.summary === 'ask_question' ||
+        ev.summary === 'request_user_input' ||
+        ev.summary === 'request_user_input_async')
+    ) {
       await this.#resolvePendingQuestionsFromTerminal(member);
     }
 

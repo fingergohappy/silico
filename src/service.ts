@@ -166,6 +166,9 @@ function buildDescriptor(opts: ServiceOptions): ServiceDescriptor | null {
   if (env.SILICO_CLAUDE_DIRS?.trim()) {
     extraEnv.push(['SILICO_CLAUDE_DIRS', env.SILICO_CLAUDE_DIRS.trim()]);
   }
+  if (env.CODEX_HOME?.trim()) {
+    extraEnv.push(['CODEX_HOME', env.CODEX_HOME.trim()]);
+  }
 
   if (platform === 'linux') {
     const name = role === 'node' ? 'silico-node.service' : 'silico.service';

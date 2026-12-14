@@ -4,11 +4,11 @@
 
 🌐 **项目主页 / Landing Page**：[https://fingergohappy.github.io/silico/](https://fingergohappy.github.io/silico/)
 
-把运行在单台或多台机器 `tmux` 里的编码 Agent（**Claude Code** / **`agy`**）统一接入私人 Discord **硅基事务所（SiliCo）**，由 **硅基管家** 统一协调：随时随地在手机或桌面端远程指挥、监工、切模型、传图、跨机操控 `tmux`，以及在独立 `#agent-collab` 频道让多个 Agent 协同工作。
+把运行在单台或多台机器 `tmux` 里的编码 Agent（**Claude Code** / **`agy`** / **Codex**）统一接入私人 Discord **硅基事务所（SiliCo）**，由 **硅基管家** 统一协调：随时随地在手机或桌面端远程指挥、监工、切模型、传图、跨机操控 `tmux`，以及在独立 `#agent-collab` 频道让多个 Agent 协同工作。
 
 ## 核心特性
 
-- **100% 原生 Harness 直连（Native Harness）**：不重写 Agent 循环、不走无头 API 套壳，直接桥接 `tmux` 里运行中的真实 **Claude Code** / **`agy`** 交互 TUI。完整保留原生 MCP、Skills、Subagents、Hooks、`/model`、`/effort` 与 `AskUserQuestion`，直接复用本机订阅额度零额外 API 费用；桌面 tmux 与手机 Discord 共享同一活体会话，随时无缝接力。
+- **100% 原生 Harness 直连（Native Harness）**：不重写 Agent 循环、不走无头 API 套壳，直接桥接 `tmux` 里运行中的真实 **Claude Code** / **`agy`** / **Codex** 交互 TUI。完整保留原生 MCP、Skills、Subagents、Hooks、`/model`、`/effort` 与交互提问，直接复用本机订阅额度零额外 API 费用；桌面 tmux 与手机 Discord 共享同一活体会话，随时无缝接力。
 - **事务所大厅（`#事务所大厅`）**：多个 Agent 以各自匹配 Provider 的 AI 娘头像、专属表情与 `@Role` 在同一频道发言，Reply 或 `@成员` 直接精准注入对应 tmux pane，零多 Bot 池维护成本。
 - **独立单聊频道（`💬 单聊`）**：点 `+ 单聊` 或执行 `silico join --solo`，自动在侧栏 `💬 单聊` 分组下创建独立文字频道（如 `#hub-基米-💻`，退场自动清理；未开「管理频道」权限时无感降级为子区）。
 - **实时状态与呼吸灯反馈**：`reply` 模式下发出指令瞬间弹出紧凑「已收到，处理中…」呼吸灯卡片，支持计时、中断、队列查看与点击 `👀` 原地展开实时步骤，完成答复后自动清理。
@@ -26,7 +26,7 @@
 
 - **Node.js `>= 20.12.0`**（安装预构建 Release 包）；若直接从源码运行/测试（`npm run daemon` / `npm test`），需 **Node.js `>= 22.18.0`**（推荐 `24+`）
 - **`tmux`**、**`jq`**、**`curl`**、**`openssl`**（Linux / macOS 均原生支持）
-- 已安装 **Claude Code** 或 **`agy`**
+- 已安装 **Claude Code**、**`agy`** 或 **Codex CLI**
 
 ## 安装（免登录 npm，GitHub 直装）
 
@@ -136,6 +136,7 @@ chmod 600 ~/.config/silico/.env ~/.config/silico/.env.local
 | `COLLAB_MAX_HOPS` | Hub | 否 | 协作群连续自动互 `@` 熔断轮数（默认 `4`；`0` 表示不限轮数，也可在 `/collab trust` 实时调整） |
 | `COLLAB_ALIAS_PREFIX` | Hub | 否 | 派驻进协作群时的 Role 名称前缀（可选，防止与外部成员重名） |
 | `SILICO_CLAUDE_DIRS` | Hub & Node | 否 | 显式指定要接入的 Claude 配置目录（冒号或逗号分隔，用于排除不需要的 `~/.claude-*`） |
+| `CODEX_HOME` | Hub & Node | 否 | 覆盖默认 Codex 配置目录（默认 `~/.codex`） |
 | `SILICO_HOME` | Hub & Node | 否 | 覆盖默认配置与状态目录（默认 `~/.config/silico`） |
 
 ### Step 3：启动、开机自启管理与自检
@@ -216,7 +217,7 @@ silico doctor
 
 ### 终端 CLI / Skill 口头指令
 
-在已安装 Skill 的 `agy` / `Claude Code` 终端里直接对 Agent 说：
+在已安装 Skill 的 `agy` / `Claude Code` / `Codex` 终端里直接对 Agent 说：
 - 「**加入事务所**」 / 「**单聊加入 silico**」 → `silico join [--solo] [--name <代号>]`
 - 「**把这张图发到事务所**」 → `silico send /path/to/image.png [--text "说明"]`
 - 「**事务所改名叫基米**」 → `silico rename 基米`
@@ -252,13 +253,14 @@ silico setup --node --autostart
 - **本机无法直连 Discord？** 在 `~/.config/silico/.env.local` 写入 `HTTPS_PROXY=http://127.0.0.1:7890` 后执行 `silico service restart`。
 - **点 `+ 单聊` 建的是子区而不是独立频道？** 检查 Discord 服务器中 Bot 角色是否开启了 `Manage Channels`（管理频道）权限；未开启时会自动无感降级为 Thread 子区。
 - **本机有多套 `~/.claude-*` 配置目录，只想接入其中几套？** 运行 `setup` 与服务时传入 `SILICO_CLAUDE_DIRS=~/.claude:~/.claude-team`，`setup --autostart` 会把该环境变量一并写入系统服务配置。
+- **Codex 安装完 hook 后首次触发有确认提示？** Codex 内置 hook 信任校验机制，执行 `silico setup --provider codex` 后首次触发时在终端按提示确认信任一次即可生效（不会修改或绕过 `config.toml` 的信任校验）。
 - **想自定义成员随机头像？** 将 PNG/JPG/WEBP 图片（≤ 256 KB）放入 `~/.config/silico/avatars/` 后重启主 Hub，系统会自动托管到 Discord CDN。
 
 ## 架构概览
 
 ```text
 src/
-  providers/    AgentProvider 适配器（claude / agy，可扩展）
+  providers/    AgentProvider 适配器（claude / agy / codex，可扩展）
   core/         核心编排（Hub / Router / Watcher / Reaper / EchoGuard，零平台 SDK 依赖）
   cluster/      Tailscale WebSocket 集群协议（Hub 服务端 + 轻量 Node 运行器）
   transports/   ChatTransport 适配器（Discord Bot + Webhook + Components V2）

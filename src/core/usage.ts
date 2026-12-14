@@ -39,7 +39,7 @@ const POLARITY_SUFFIX =
 const BAR_OR_SEP = '[\\s:█▓▒░⣿⣾⣽⣻⢿⡿⣟⣯]*';
 
 const CTX_MATCH_RE = new RegExp(
-  `(?<![a-z0-9_-])ctx(?![a-z0-9_])${BAR_OR_SEP}(?:${POLARITY_PREFIX}${BAR_OR_SEP})?(\\d{1,3})%(?:\\s*(?:${POLARITY_SUFFIX}|\\(([^)]+)\\)))?(?:\\s*(?:${POLARITY_SUFFIX}|\\(([^)]+)\\)))?`,
+  `(?<![a-z0-9_-])(?:ctx|context)(?![a-z0-9_])${BAR_OR_SEP}(?:${POLARITY_PREFIX}${BAR_OR_SEP})?(\\d{1,3})%(?:\\s*(?:${POLARITY_SUFFIX}|\\(([^)]+)\\)))?(?:\\s*(?:${POLARITY_SUFFIX}|\\(([^)]+)\\)))?`,
   'i',
 );
 
@@ -282,7 +282,7 @@ function detectPreferredQuotaGroup(candidates: ParsedLine[], isClaude: boolean):
   // 从底往上仅扫描状态栏样式行（排除 Quota 行和上方对话/工具输出，避免被 `gemini-5h` 或聊天正文误导）
   for (const { plain: line } of candidates) {
     if (/^\s*quota\s*:/i.test(line)) continue;
-    if (!/[|│]/.test(line) && !/\bctx\b/i.test(line)) continue;
+    if (!/[|│·]/.test(line) && !/\b(?:ctx|context)\b/i.test(line)) continue;
 
     const bullet = MODEL_BULLET_RE.exec(line);
     if (bullet?.[1]) {
@@ -291,7 +291,7 @@ function detectPreferredQuotaGroup(candidates: ParsedLine[], isClaude: boolean):
       if (GEMINI_MODEL_RE.test(modelSeg)) return 'gemini';
     }
 
-    const segs = line.split(/[|│]/).map((s) => s.trim());
+    const segs = line.split(/[|│·]/).map((s) => s.trim());
     for (const seg of segs) {
       if (!seg || QUOTA_TOKEN_RE.test(seg)) continue;
       if (THIRD_PARTY_MODEL_RE.test(seg)) return '3p';
@@ -307,7 +307,7 @@ function splitLineSegments(line: ParsedLine): { text: string; start: number }[] 
   let segStart = 0;
   for (let i = 0; i <= line.plain.length; i++) {
     const ch = line.plain[i];
-    if (i === line.plain.length || ch === '|' || ch === '│') {
+    if (i === line.plain.length || ch === '|' || ch === '│' || ch === '·') {
       const raw = line.plain.slice(segStart, i);
       const lead = raw.length - raw.trimStart().length;
       const text = raw.trim();

@@ -1,7 +1,7 @@
 ---
 name: silico
 description: |
-  Join, switch between group/solo/collab mode, rename, send images/files to, or leave the user's Discord studio (`silico` / 硅基事务所) from a running tmux coding agent (Claude Code, agy, ...). Use whenever the user says "join silico", "加入 silico", "进 silico", "加入事务所", "进事务所", "退出事务所", "发到事务所", "把这张图发到事务所", "单聊加入 silico", "转单聊", "切单聊", "切到单聊", "转群聊", "放回主群", "回群里", "派去协作群", "进 agent 群聊", "撤回主群", "switch to solo", "switch to group", "silico 改名叫...", "退出 silico", "leave silico", "发到 silico", "加入 discord", "退出 discord", or "send image to silico/discord". Joining attaches this tmux pane to SiliCo so final replies sync automatically via hooks/native transcript and the user can reply or send images from Discord straight into this pane.
+  Join, switch between group/solo/collab mode, rename, send images/files to, or leave the user's Discord studio (`silico` / 硅基事务所) from a running tmux coding agent (Claude Code, agy, Codex, ...). Use whenever the user says "join silico", "加入 silico", "进 silico", "加入事务所", "进事务所", "退出事务所", "发到事务所", "把这张图发到事务所", "单聊加入 silico", "转单聊", "切单聊", "切到单聊", "转群聊", "放回主群", "回群里", "派去协作群", "进 agent 群聊", "撤回主群", "switch to solo", "switch to group", "silico 改名叫...", "退出 silico", "leave silico", "发到 silico", "加入 discord", "退出 discord", or "send image to silico/discord". Joining attaches this tmux pane to SiliCo so final replies sync automatically via hooks/native transcript and the user can reply or send images from Discord straight into this pane.
 ---
 
 # silico (SiliCo · 硅基事务所)

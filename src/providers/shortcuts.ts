@@ -85,8 +85,8 @@ function parseSingleKeyToken(raw: string): { tmux: string; display: string } | n
     return { tmux: `C-${ch}`, display: `Ctrl+${ch.toUpperCase()}` };
   }
 
-  // Alt+X / alt-x / meta-x / m-x
-  const altMatch = /^(?:alt[+-]|meta[+-]|m-)([a-z0-9])$/.exec(token);
+  // Alt+X / alt-x / meta-x / m-x（含 Codex 的 alt-. / alt-, 调推理强度）
+  const altMatch = /^(?:alt[+-]|meta[+-]|m-)([a-z0-9.,])$/.exec(token);
   if (altMatch) {
     const ch = altMatch[1]!;
     return { tmux: `M-${ch}`, display: `Alt+${ch.toUpperCase()}` };

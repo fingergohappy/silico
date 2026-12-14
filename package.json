@@ -11,11 +11,12 @@
     "url": "https://github.com/fingergohappy/silico/issues"
   },
   "type": "module",
-  "description": "SiliCo (硅基事务所) — multi-machine Discord studio & steward for tmux coding agents (Claude Code, agy)",
+  "description": "SiliCo (硅基事务所) — multi-machine Discord studio & steward for tmux coding agents (Claude Code, agy, Codex)",
   "keywords": [
     "discord",
     "tmux",
     "claude-code",
+    "codex",
     "ai-agents",
     "cli",
     "silico",
